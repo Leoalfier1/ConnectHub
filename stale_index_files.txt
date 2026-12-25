@@ -1,0 +1,2580 @@
+﻿
+===== app\admin\review\fingerprint.py =====
+
+import hashlib
+import json
+import re
+from datetime import date, datetime
+
+CONTROL_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# Fingerprint scope (single source of truth for index + submit freshness):
+# INCLUDED because they affect indexed content/retrieval or the meaning of the
+# indexed snapshot: title, service/category/office, source URL, effective/valid
+# dates, service_fields, field_status, extractor+extraction revision/schema,
+# clean_text_sha256, chunker_version, embedding_model, and passage identity
+# (position/page/section/content hash).
+# EXCLUDED because they are workflow/audit state, not indexed content: status,
+# wizard_step, updated_at/created_at/published_at, review notes/submission rows,
+# actor ids, audit fields, and UI-only timestamps.
+FINGERPRINT_METADATA_KEYS = (
+    "title",
+    "service_id",
+    "doc_category",
+    "office_code",
+    "source_url",
+    "effective_date",
+    "validity_until",
+    "service_fields",
+    "field_status",
+    "extractor_version",
+    "extraction_revision",
+    "extraction_schema_version",
+    "chunker_version",
+    "clean_text_sha256",
+    "embedding_model",
+)
+
+
+def normalize_text(value: object) -> str:
+    raw = str(value or "")
+    raw = raw.replace("\u00a0", " ").replace("\r", " ").replace("\n", " ")
+    raw = CONTROL_PATTERN.sub("", raw)
+    return " ".join(raw.split())
+
+
+def sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _canonical_date(value: object) -> str:
+    if value is None or value == "":
+        return ""
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    if not text:
+        return ""
+    # Accept ISO datetimes/strings; normalize to YYYY-MM-DD when possible.
+    for parser in (lambda v: datetime.fromisoformat(v.replace("Z", "+00:00")).date(), lambda v: date.fromisoformat(v[:10])):
+        try:
+            return parser(text).isoformat()
+        except ValueError:
+            continue
+    return text[:10]
+
+
+def _integer(value: object, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _canonical_json(value: object) -> object:
+    if isinstance(value, dict):
+        return {str(key): _canonical_json(value[key]) for key in sorted(value.keys(), key=str)}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_json(item) for item in value]
+    if isinstance(value, set):
+        return sorted((_canonical_json(item) for item in value), key=lambda item: _canonical(item))
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _canonical(value: object) -> str:
+    return json.dumps(_canonical_json(value), sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def fingerprint_document(
+    document: dict,
+    extraction: dict | None = None,
+    *,
+    clean_text_sha256: str | None = None,
+    chunker_version: str | None = None,
+    embedding_model: str | None = None,
+) -> dict:
+    """
+    Build the single canonical document view used for index + submit fingerprints.
+
+    Included (indexed/retrieval meaning): title, service/category/office, source URL,
+    effective/validity dates, service_fields, field_status, extractor+extraction
+    revision/schema, clean_text_sha256, chunker_version, embedding_model, and passage
+    hashes/positions (passages passed separately to document_fingerprint_payload).
+
+    Excluded (workflow/audit only): status, wizard_step, updated_at/created_at/published_at,
+    review notes/submissions, actor ids, audit/UI timestamps.
+    """
+    result = dict(document)
+    source = extraction or {}
+    # Prefer the extraction record; normalize to a stable string (empty when absent).
+    if "extractor_version" in source:
+        result["extractor_version"] = str(source.get("extractor_version") or "")
+    else:
+        result["extractor_version"] = str(result.get("extractor_version") or "")
+    if "revision" in source:
+        result["extraction_revision"] = _integer(source.get("revision"), 1)
+    else:
+        result["extraction_revision"] = _integer(result.get("extraction_revision"), 1)
+    if "schema_version" in source:
+        result["extraction_schema_version"] = _integer(source.get("schema_version"), 1)
+    else:
+        result["extraction_schema_version"] = _integer(result.get("extraction_schema_version"), 1)
+    if clean_text_sha256 is not None:
+        result["clean_text_sha256"] = str(clean_text_sha256 or "")
+    if chunker_version is not None:
+        result["chunker_version"] = str(chunker_version or "")
+    if embedding_model is not None:
+        result["embedding_model"] = str(embedding_model or "")
+    return result
+
+
+def _chunk_meta(chunks: list[dict]) -> dict:
+    for row in chunks:
+        meta = row.get("metadata")
+        if isinstance(meta, dict) and meta:
+            return meta
+    return {}
+
+
+def _chunk_value(chunks: list[dict], *keys: str) -> object:
+    # Prefer explicit top-level chunk columns, then metadata.
+    for row in chunks:
+        for key in keys:
+            if key in row and row.get(key) not in (None, ""):
+                return row.get(key)
+        meta = row.get("metadata")
+        if isinstance(meta, dict):
+            for key in keys:
+                if key in meta and meta.get(key) not in (None, ""):
+                    return meta.get(key)
+    return None
+
+
+def document_fingerprint_payload(document: dict, chunks: list[dict]) -> dict:
+    """Canonical payload used by BOTH indexing and submission freshness checks."""
+    chunk_meta = _chunk_meta(chunks)
+    metadata = {
+        "title": normalize_text(document.get("title")),
+        "service_id": str(document.get("service_id") or ""),
+        "doc_category": str(document.get("doc_category") or ""),
+        "office_code": str(document.get("office_code") or ""),
+        "source_url": normalize_text(document.get("source_url")),
+        "effective_date": _canonical_date(document.get("effective_date")),
+        "validity_until": _canonical_date(document.get("validity_until")),
+        "service_fields": _canonical_json(document.get("service_fields") or {}),
+        "field_status": _canonical_json(document.get("field_status") or {}),
+        "extractor_version": str(document.get("extractor_version") or ""),
+        "extraction_revision": _integer(document.get("extraction_revision"), 1),
+        "extraction_schema_version": _integer(document.get("extraction_schema_version"), 1),
+        "chunker_version": str(document.get("chunker_version") or ""),
+        "clean_text_sha256": str(document.get("clean_text_sha256") or ""),
+        "embedding_model": str(document.get("embedding_model") or ""),
+    }
+    # Fall back to stored chunk provenance/metadata for values not present on the
+    # document row. This keeps submit-time computation aligned with index-time state.
+    for key in ("extractor_version", "extraction_revision", "extraction_schema_version", "chunker_version", "clean_text_sha256", "embedding_model"):
+        current = metadata[key]
+        empty = (current in ("", 0, 1) and key in {"extraction_revision", "extraction_schema_version"}) or (not current and key not in {"extraction_revision", "extraction_schema_version"})
+        if not empty:
+            continue
+        value = _chunk_value(chunks, key)
+        if value in (None, ""):
+            value = chunk_meta.get(key)
+        if value not in (None, ""):
+            metadata[key] = _integer(value, 1) if key in {"extraction_revision", "extraction_schema_version"} else str(value or "")
+    passages = []
+    for chunk in sorted(chunks, key=lambda row: (int(row.get("position") or 0), str(row.get("id") or ""))):
+        content = normalize_text(chunk.get("content"))
+        passages.append(
+            {
+                "position": _integer(chunk.get("position"), 0),
+                "page_number": _integer(chunk.get("page_number"), 1),
+                "section": normalize_text(chunk.get("section")),
+                "sha256": str(chunk.get("content_sha256") or "") or sha256_text(content),
+            }
+        )
+    return {"metadata": {key: metadata[key] for key in FINGERPRINT_METADATA_KEYS}, "passages": passages}
+
+
+def document_fingerprint(document: dict, chunks: list[dict]) -> str:
+    return sha256_text(_canonical(document_fingerprint_payload(document, chunks)))
+
+
+def compute_document_fingerprint(
+    document: dict,
+    chunks: list[dict],
+    *,
+    extraction: dict | None = None,
+    index_run: dict | None = None,
+    clean_text_sha256: str | None = None,
+) -> tuple[str, dict]:
+    """
+    Single entry point for all freshness comparisons.
+
+    Resolution order (same for index/store, submit check, review detail/queue,
+    indexing state, and approval verification):
+    - extraction provenance: extraction record > document fields > chunk provenance
+    - clean_text_sha256: explicit arg > document.clean_text_sha256 > run.clean_text_sha256
+    - chunker_version: run.chunker_version > document.chunker_version > CHUNKER_VERSION constant
+      (NOT chunk metadata: old chunks carry an inconsistent label)
+    - embedding_model: run.embedding_model > document.embedding_model
+
+    Status/wizard_step/updated_at/review rows/notes/actors are never included
+    (document_fingerprint_payload whitelists metadata keys).
+    """
+    run = index_run or {}
+    from app.admin.indexing.chunker import CHUNKER_VERSION
+
+    resolved_clean = (
+        clean_text_sha256
+        if clean_text_sha256 is not None
+        else (document.get("clean_text_sha256") or run.get("clean_text_sha256") or None)
+    )
+    resolved_chunker = (
+        run.get("chunker_version")
+        or document.get("chunker_version")
+        or CHUNKER_VERSION
+    )
+    resolved_model = (
+        run.get("embedding_model")
+        or document.get("embedding_model")
+        or None
+    )
+    source = fingerprint_document(
+        document,
+        extraction,
+        clean_text_sha256=resolved_clean,
+        chunker_version=resolved_chunker,
+        embedding_model=resolved_model,
+    )
+    payload = document_fingerprint_payload(source, chunks)
+    return sha256_text(_canonical(payload)), payload
+
+
+def indexed_extraction_provenance(chunks: list[dict]) -> dict | None:
+    """Extraction provenance captured on the indexed passages, if available."""
+    revision = _chunk_value(chunks, "extraction_revision")
+    extractor = _chunk_value(chunks, "extractor_version")
+    schema = _chunk_value(chunks, "extraction_schema_version")
+    if revision is None and extractor is None and schema is None:
+        return None
+    source: dict = {}
+    if revision is not None:
+        source["revision"] = _integer(revision, 1)
+    if extractor is not None:
+        source["extractor_version"] = str(extractor or "")
+    if schema is not None:
+        source["schema_version"] = _integer(schema, 1)
+    return source
+
+
+def evaluate_index_freshness(
+    document: dict,
+    chunks: list[dict],
+    *,
+    extraction: dict | None = None,
+    index_run: dict | None = None,
+    clean_text_sha256: str | None = None,
+) -> dict:
+    """
+    Single freshness decision for indexing, submit, review, and publish paths.
+
+    The current fingerprint uses the CURRENT extraction, clean text, chunker
+    version, and embedding model. The pinned fingerprint uses the provenance
+    stored on the run/passages. Comparing the two names the exact input that
+    changed so every endpoint reports the same reason.
+    """
+    run = index_run or {}
+    current_clean = (
+        clean_text_sha256
+        if clean_text_sha256 is not None
+        else (document.get("clean_text_sha256") or None)
+    )
+    expected_fp, expected_payload = compute_document_fingerprint(
+        document,
+        chunks,
+        extraction=extraction,
+        index_run=run,
+        clean_text_sha256=current_clean,
+    )
+    pinned_extraction = indexed_extraction_provenance(chunks) or extraction
+    pinned_clean = run.get("clean_text_sha256") if run else current_clean
+    _, pinned_payload = compute_document_fingerprint(
+        document,
+        chunks,
+        extraction=pinned_extraction,
+        index_run=run,
+        clean_text_sha256=pinned_clean,
+    )
+    stored = str(run.get("fingerprint") or "")
+    stale = bool(run) and stored != expected_fp
+    components = diff_fingerprint_payloads(pinned_payload, expected_payload) if stale else []
+    if stale and not components:
+        components = ["stored_fingerprint_format"]
+    clean_text_stale = bool(
+        run
+        and run.get("clean_text_sha256")
+        and current_clean
+        and str(run.get("clean_text_sha256")) != str(current_clean)
+    )
+    return {
+        "fingerprint": expected_fp,
+        "index_fingerprint": stored or None,
+        "fresh": bool(run) and bool(stored) and not stale,
+        "stale": stale,
+        "stale_components": components,
+        "clean_text_stale": clean_text_stale,
+        "expected_payload": expected_payload,
+        "index_payload": pinned_payload,
+    }
+
+
+def fingerprint_components(payload: dict) -> dict:
+    meta = payload.get("metadata") or {}
+    return {
+        "title": meta.get("title"),
+        "service_id": meta.get("service_id"),
+        "doc_category": meta.get("doc_category"),
+        "office_code": meta.get("office_code"),
+        "source_url": meta.get("source_url"),
+        "effective_date": meta.get("effective_date"),
+        "validity_until": meta.get("validity_until"),
+        "service_fields": meta.get("service_fields"),
+        "field_status": meta.get("field_status"),
+        "extractor_version": meta.get("extractor_version"),
+        "extraction_revision": meta.get("extraction_revision"),
+        "extraction_schema_version": meta.get("extraction_schema_version"),
+        "clean_text_sha256": meta.get("clean_text_sha256"),
+        "chunker_version": meta.get("chunker_version"),
+        "embedding_model": meta.get("embedding_model"),
+        "passages": passages_fingerprint(payload.get("passages") or []),
+    }
+
+
+def diff_fingerprint_payloads(expected: dict, actual: dict) -> list[str]:
+    """Return human-safe component names that differ (no document text)."""
+    exp = fingerprint_components(expected)
+    act = fingerprint_components(actual)
+    changed: list[str] = []
+    for key in ("title","service_id","doc_category","office_code","source_url","effective_date","validity_until"):
+        if exp.get(key) != act.get(key):
+            changed.append(f"metadata:{key}")
+    exp_sf = exp.get("service_fields") or {}
+    act_sf = act.get("service_fields") or {}
+    if exp_sf != act_sf:
+        keys = sorted(set(exp_sf.keys()) | set(act_sf.keys()))
+        sf_changed = [k for k in keys if exp_sf.get(k) != act_sf.get(k)]
+        changed.extend([f"metadata:service_fields.{k}" for k in sf_changed] or ["metadata:service_fields"])
+    if exp.get("field_status") != act.get("field_status"):
+        changed.append("metadata:field_status")
+    for key in ("extractor_version","extraction_revision","extraction_schema_version"):
+        if exp.get(key) != act.get(key):
+            changed.append(f"extraction:{key}")
+    if exp.get("clean_text_sha256") != act.get("clean_text_sha256"):
+        changed.append("clean_text:sha256")
+    if exp.get("chunker_version") != act.get("chunker_version"):
+        changed.append("index:chunker_version")
+    if exp.get("embedding_model") != act.get("embedding_model"):
+        changed.append("index:embedding_model")
+    if exp.get("passages") != act.get("passages"):
+        changed.append("passages:content")
+    return changed
+
+
+def passages_fingerprint(chunks: list[dict]) -> str:
+    return sha256_text(
+        _canonical(
+            [
+                {
+                    "position": int(chunk.get("position") or 0),
+                    "sha256": str(chunk.get("content_sha256") or "") or sha256_text(normalize_text(chunk.get("content"))),
+                }
+                for chunk in sorted(chunks, key=lambda row: int(row.get("position") or 0))
+            ]
+        )
+    )
+
+
+===== app\admin\review\checks.py =====
+
+from datetime import date
+
+from app.admin.indexing.config import embedding_dim
+from app.admin.review.fingerprint import evaluate_index_freshness, normalize_text
+from app.admin.sources.config import app_now
+from app.admin.sources.field_extract import is_placeholder
+
+REQUIRED_TEXT_FIELDS = {
+    "fees": "Fees",
+    "processing_time": "Processing time",
+}
+REQUIRED_META_FIELDS = {
+    "service_id": "Service",
+    "doc_category": "Document category",
+    "office_code": "Office",
+    "document_date": "Issue date",
+    "valid_from": "Valid from",
+    "valid_until": "Valid until",
+    "source_url": "Source URL",
+}
+FIELD_STATUS_KEYS = {
+    "service_id": "service",
+    "doc_category": "document_category",
+    "office_code": "issuing_office",
+    "source_url": "source_link",
+    **{key: key for key in REQUIRED_TEXT_FIELDS},
+    "requirements": "requirements",
+    "conditions": "conditions",
+}
+
+
+def _check(code: str, status: str, message: str, field: str | None = None) -> dict:
+    item = {"code": code, "status": status, "message": message}
+    if field:
+        item["field"] = field
+    return item
+
+
+def _has_value(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        text = value.strip()
+        return bool(text) and not is_placeholder(text)
+    if isinstance(value, (list, tuple)):
+        return any(_has_value(item) for item in value)
+    if isinstance(value, dict):
+        return any(_has_value(item) for item in value.values())
+    return True
+
+
+def _confirmed_absent(document: dict, key: str) -> bool:
+    field_status = document.get("field_status") or {}
+    if not isinstance(field_status, dict):
+        return False
+    field = FIELD_STATUS_KEYS.get(key, key)
+    return str(field_status.get(field) or "") == "admin_confirmed_absent"
+
+
+def _date_value(value: object) -> date | None:
+    try:
+        return date.fromisoformat(str(value or "")[:10])
+    except ValueError:
+        return None
+
+
+def evaluate_submission(
+    document: dict,
+    chunks: list[dict],
+    index_run: dict | None,
+    extraction: dict | None = None,
+    clean_text_sha256: str | None = None,
+) -> dict:
+    checks: list[dict] = []
+    values = document.get("service_fields") or {}
+    if not isinstance(values, dict):
+        values = {}
+
+    title = normalize_text(document.get("title"))
+    if len(title) < 3:
+        checks.append(_check("title_required", "error", "Enter a document title.", "title"))
+    else:
+        checks.append(_check("title_present", "ok", "Document title is set."))
+
+    for key, label in REQUIRED_META_FIELDS.items():
+        value = values.get(key)
+        if key == "source_url" and not value:
+            value = document.get("source_url")
+        if _confirmed_absent(document, key):
+            checks.append(_check(f"{key}_absent", "ok", f"{label} is not in the source document.", key))
+        elif _has_value(value):
+            checks.append(_check(f"{key}_present", "ok", f"{label} is set.", key))
+        else:
+            checks.append(_check(f"{key}_required", "error", f"Add the {label.lower()}.", key))
+
+    for key, label in REQUIRED_TEXT_FIELDS.items():
+        if _confirmed_absent(document, key):
+            checks.append(_check(f"{key}_absent", "ok", f"{label} is not in the source document.", key))
+        elif _has_value(values.get(key)):
+            checks.append(_check(f"{key}_present", "ok", f"{label} is set.", key))
+        else:
+            checks.append(_check(f"{key}_required", "error", f"Add the {label.lower()}.", key))
+
+    requirements = values.get("requirements")
+    if _confirmed_absent(document, "requirements"):
+        checks.append(
+            _check("requirements_absent", "ok", "Requirements are not in the source document.", "requirements")
+        )
+    elif _has_value(requirements):
+        checks.append(_check("requirements_present", "ok", "Requirements are set.", "requirements"))
+    else:
+        checks.append(_check("requirements_required", "error", "Add at least one requirement.", "requirements"))
+
+    valid_until = _date_value(values.get("valid_until") or document.get("validity_until"))
+    if valid_until is not None and valid_until < app_now().date():
+        checks.append(
+            _check(
+                "validity_ended",
+                "warning",
+                "This documentâ€™s validity has already ended.",
+                "valid_until",
+            )
+        )
+
+    if document.get("is_sample"):
+        checks.append(
+            _check(
+                "sample_source",
+                "warning",
+                "This is a prototype sample document. Replace it with a verified source before relying on it.",
+            )
+        )
+
+    if not chunks:
+        checks.append(_check("passages_missing", "error", "Index the document before submitting it for review."))
+    else:
+        checks.append(_check("passages_present", "ok", f"{len(chunks)} passages are ready."))
+
+    run = index_run or {}
+    freshness = evaluate_index_freshness(
+        document,
+        chunks,
+        extraction=extraction,
+        index_run=run,
+        clean_text_sha256=clean_text_sha256,
+    )
+    fingerprint = freshness["fingerprint"]
+    stale_components = list(freshness["stale_components"])
+    run_status = str(run.get("status") or "")
+    if not run:
+        checks.append(_check("index_required", "error", "Run indexing before submitting for review."))
+    elif run_status == "running":
+        checks.append(_check("index_incomplete", "error", "Indexing is still running."))
+    elif run_status in {"failed", "cancelled"}:
+        checks.append(_check("index_failed", "error", "Indexing did not finish. Run it again."))
+    elif run_status == "completed":
+        if freshness["stale"]:
+            detail = " Changed: " + ", ".join(stale_components) + "."
+            checks.append(
+                _check(
+                    "index_stale",
+                    "error",
+                    "The document changed after indexing. Run indexing again." + detail,
+                )
+            )
+        else:
+            checks.append(_check("index_current", "ok", "The index matches the current document."))
+        integrity = run.get("integrity") if isinstance(run.get("integrity"), dict) else {}
+        if integrity and not integrity.get("ok", True):
+            failed = ", ".join(integrity.get("failed") or [])
+            checks.append(
+                _check(
+                    "index_integrity",
+                    "error",
+                    "Index integrity checks failed" + (f": {failed}." if failed else "."),
+                )
+            )
+        elif integrity:
+            checks.append(_check("index_integrity", "ok", "Index integrity checks passed."))
+        else:
+            checks.append(
+                _check(
+                    "index_unverified",
+                    "warning",
+                    "Re-run indexing to verify passage integrity.",
+                )
+            )
+        if run.get("is_stub"):
+            checks.append(
+                _check(
+                    "stub_embeddings",
+                    "warning",
+                    "Development test vectors are in use. Not suitable for real retrieval.",
+                )
+            )
+        try:
+            run_dim = int(run.get("embedding_dim") or 0)
+        except (TypeError, ValueError):
+            run_dim = 0
+        if run_dim and run_dim != embedding_dim():
+            checks.append(
+                _check(
+                    "embedding_dimension",
+                    "warning",
+                    "The index was built with a different embedding size.",
+                )
+            )
+    else:
+        checks.append(_check("index_required", "error", "Run indexing before submitting for review."))
+
+    errors = sum(1 for item in checks if item["status"] == "error")
+    warnings = sum(1 for item in checks if item["status"] == "warning")
+    return {
+        "checks": checks,
+        "blocking": errors > 0,
+        "errors": errors,
+        "warnings": warnings,
+        "fingerprint": fingerprint,
+        "index_fingerprint": str(run.get("fingerprint") or "") or None,
+        "stale_components": stale_components,
+    }
+
+
+===== app\admin\review\router.py =====
+
+from datetime import datetime, timezone
+from math import ceil
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
+
+from app.admin import repository_admin
+from app.admin.audit import write_audit
+from app.admin.indexing.config import allow_self_approval
+from app.admin.repository import service as repository_service
+from app.admin.repository.audit import write_publication_audit
+from app.admin.indexing.runner import public_run
+from app.admin.review.checks import evaluate_submission
+from app.admin.review.fields import (
+    FieldProblem,
+    build_decision_fields,
+    build_review_fields,
+    normalize_decision_fields,
+)
+from app.admin.review.fingerprint import normalize_text
+from app.admin.review.pagerender import render_page
+from app.admin.review.schemas import DecisionRequest, ReviewProblem, SubmitRequest
+from app.admin.security import (
+    admin_http_exception,
+    enforce_admin_rate_limit,
+    require_admin,
+)
+from app.admin.sources import metadata as source_metadata
+from app.admin.sources.config import app_now
+
+router = APIRouter(prefix="/api/admin", tags=["admin-review"])
+
+NOTE_MAX = 2000
+DECISION_ACTIONS = {
+    "approved": ("document_approved", "Approved"),
+    "changes_requested": ("document_changes_requested", "Changes requested"),
+    "rejected": ("document_rejected", "Rejected"),
+}
+
+
+def _problem(problem: ReviewProblem):
+    return admin_http_exception(
+        problem.status_code,
+        problem.code,
+        problem.message,
+        fields=problem.fields,
+    )
+
+
+def _parse_uuid(value: str) -> str:
+    try:
+        return str(UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise ReviewProblem(400, "invalid_id", "Document ID must be a valid UUID.")
+
+
+def _parse_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _clean_note(value: str | None) -> str | None:
+    text = normalize_text(value)
+    return text[:NOTE_MAX] if text else None
+
+
+def _rpc_failure(exc: Exception, *, reviewing: bool = False) -> ReviewProblem:
+    text = str(getattr(exc, "message", "") or exc)
+    lowered = text.casefold()
+    if "not_found" in lowered:
+        return ReviewProblem(404, "not_found", "Document not found.")
+    if "not_a_draft" in lowered:
+        return ReviewProblem(409, "not_a_draft", "This document is no longer a draft.")
+    if "not_pending" in lowered:
+        return ReviewProblem(409, "not_pending", "This document is not waiting for review.")
+    if "index_stale" in lowered:
+        return ReviewProblem(409, "index_stale", "The document changed after indexing. Run indexing again.")
+    if "index_incomplete" in lowered:
+        return ReviewProblem(409, "index_incomplete", "Indexing is still running or did not finish. Run indexing again.")
+    if "index_required" in lowered:
+        return ReviewProblem(409, "index_required", "Run indexing before submitting for review.")
+    if "submission_snapshot_missing" in lowered:
+        return ReviewProblem(409, "submission_snapshot_missing", "The submitted index snapshot is missing. Re-index and submit again.")
+    if "stale" in lowered:
+        return ReviewProblem(409, "stale_document", "This document changed elsewhere. Reload and try again.")
+    if "invalid_action" in lowered:
+        return ReviewProblem(422, "invalid_action", "Choose a valid review decision.")
+    if reviewing and "not_publishable" in lowered:
+        return ReviewProblem(
+            422,
+            "checks_failed",
+            "Its passages are out of date. Prepare them again.",
+        )
+    if reviewing and "conflict_in_batch" in lowered:
+        return ReviewProblem(
+            422,
+            "checks_failed",
+            repository_service.BLOCKER_MESSAGES["conflict_in_batch"],
+        )
+    return ReviewProblem(
+        503,
+        "database_unavailable",
+        "The review workflow could not be completed. Please try again.",
+    )
+
+
+def _document_summary(document: dict, checks: dict, index_run: dict | None, submission: dict | None, chunks: list[dict]) -> dict:
+    return {
+        "document_id": str(document["id"]),
+        "title": normalize_text(document.get("title")),
+        "status": str(document.get("status") or ""),
+        "wizard_step": int(document.get("wizard_step") or 0) or None,
+        "updated_at": document.get("updated_at"),
+        "doc_type": str(document.get("doc_type") or "pdf"),
+        "doc_category": str(document.get("doc_category") or "") or None,
+        "is_sample": bool(document.get("is_sample")),
+        "passages": len(chunks),
+        "page_count": int(document.get("page_count") or 0) or None,
+        "checks": checks["checks"],
+        "blocking": checks["blocking"],
+        "errors": checks["errors"],
+        "warnings": checks["warnings"],
+        "fingerprint": checks["fingerprint"],
+        "index": public_run(index_run),
+        "submitted": submission is not None,
+        "submitted_at": (submission or {}).get("created_at"),
+        "submission_no": (submission or {}).get("submission_no"),
+        "can_submit": str(document.get("status") or "") == "draft" and not checks["blocking"],
+        "note_max_length": NOTE_MAX,
+    }
+
+
+def _blocker_text(item: dict) -> str:
+    components = [str(value) for value in (item.get("components") or [])]
+    if not components:
+        return str(item.get("message") or "")
+    return f"{item.get('message')} Affected: {', '.join(components)}."
+
+
+def _evaluate_document(
+    document_id: str,
+    document: dict,
+    chunks: list[dict],
+    index_run: dict | None,
+) -> dict:
+    clean = repository_admin.get_document_clean_text(document_id) or {}
+    return evaluate_submission(
+        document,
+        chunks,
+        index_run,
+        repository_admin.get_source_extraction(document_id),
+        clean_text_sha256=str(clean.get("text_sha256") or "") or None,
+    )
+
+
+@router.get("/documents/{document_id}/submission")
+def get_submission(document_id: str, admin: dict = Depends(require_admin)) -> dict:
+    try:
+        document_id = _parse_uuid(document_id)
+        document = repository_admin.get_source_document(document_id)
+        if document is None:
+            raise ReviewProblem(404, "not_found", "Document not found.")
+        chunks = repository_admin.get_document_chunks(document_id)
+        index_run = repository_admin.get_latest_index_run(document_id)
+        checks = _evaluate_document(document_id, document, chunks, index_run)
+        submission = repository_admin.get_latest_submission(document_id)
+        return _document_summary(document, checks, index_run, submission, chunks)
+    except ReviewProblem as problem:
+        raise _problem(problem)
+
+
+@router.post("/documents/{document_id}/submit")
+def submit_for_review(
+    document_id: str,
+    payload: SubmitRequest,
+    request: Request,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    try:
+        document_id = _parse_uuid(document_id)
+        document = repository_admin.get_source_document(document_id)
+        if document is None:
+            raise ReviewProblem(404, "not_found", "Document not found.")
+        if str(document.get("status") or "") != "draft":
+            raise ReviewProblem(409, "not_a_draft", "This document is no longer a draft.")
+        if int(document.get("wizard_step") or 0) < 4:
+            raise ReviewProblem(409, "metadata_required", "Save the source details before submitting.")
+
+        expected = _parse_datetime(payload.expected_updated_at)
+        current = _parse_datetime(document.get("updated_at"))
+        if expected is None or current is None or expected != current:
+            raise ReviewProblem(
+                409,
+                "stale_document",
+                "This document changed elsewhere. Reload and try again.",
+            )
+
+        chunks = repository_admin.get_document_chunks(document_id)
+        index_run = repository_admin.get_latest_index_run(document_id)
+        checks = _evaluate_document(document_id, document, chunks, index_run)
+        if checks["blocking"]:
+            fields = {
+                item["code"]: item["message"]
+                for item in checks["checks"]
+                if item["status"] == "error"
+            }
+            raise ReviewProblem(
+                422,
+                "submission_blocked",
+                "Fix the blocking checks before submitting for review.",
+                fields,
+            )
+
+        note = _clean_note(payload.note)
+        run = index_run or {}
+        index_run_id = str(run.get("id") or "") or None
+        if str(run.get("status") or "") != "completed" or not index_run_id:
+            raise ReviewProblem(422, "submission_blocked", "Fix the blocking checks before submitting for review.", fields={
+                item["code"]: item["message"] for item in checks["checks"] if item["status"] == "error"
+            })
+        try:
+            result = repository_admin.submit_document_for_review(
+                document_id,
+                str(admin.get("user_id") or "") or None,
+                str(admin.get("full_name") or ""),
+                note,
+                checks["fingerprint"],
+                current.isoformat(),
+                index_run_id=index_run_id,
+            )
+        except Exception as exc:
+            raise _rpc_failure(exc)
+
+        submission_no = int(result.get("submission_no") or 0)
+        write_audit(
+            admin,
+            "document_submitted",
+            "document",
+            document_id,
+            normalize_text(document.get("title")),
+            f"Submitted for review (submission {submission_no})",
+            request,
+        )
+        updated = repository_admin.get_source_document(document_id) or document
+        latest_submission = repository_admin.get_latest_submission(document_id)
+        fresh_checks = _evaluate_document(document_id, updated, chunks, index_run)
+        response = _document_summary(updated, fresh_checks, index_run, latest_submission, chunks)
+        response["submitted_at"] = result.get("submitted_at") or response.get("submitted_at")
+        response["submission_no"] = submission_no
+        response["status"] = "pending"
+        response["can_submit"] = False
+        return response
+    except ReviewProblem as problem:
+        raise _problem(problem)
+
+
+@router.get("/review/queue")
+def review_queue(
+    q: str = "",
+    page: int = 1,
+    page_size: int = 8,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    query = q.strip()
+    if len(query) > 100:
+        raise admin_http_exception(422, "invalid_query", "Search text must be 100 characters or fewer.")
+    if page < 1:
+        raise admin_http_exception(422, "invalid_query", "Page must be 1 or greater.")
+    if page_size < 1 or page_size > 50:
+        raise admin_http_exception(422, "invalid_query", "Page size must be between 1 and 50.")
+
+    documents = repository_admin.list_pending_review_documents()
+    lookups = repository_admin.get_document_lookups()
+    services = {str(row["id"]): str(row.get("short_name") or row.get("name") or "") for row in lookups["services"]}
+    submissions = repository_admin.get_submissions_for_documents([str(row["id"]) for row in documents])
+    latest: dict[str, dict] = {}
+    for row in submissions:
+        key = str(row.get("document_id") or "")
+        if key and key not in latest:
+            latest[key] = row
+
+    items: list[dict] = []
+    needle = query.casefold()
+    for document in documents:
+        service_name = services.get(str(document.get("service_id") or ""), "")
+        haystack = " ".join(
+            [
+                normalize_text(document.get("title")),
+                normalize_text(document.get("office")),
+                normalize_text(document.get("office_code")),
+                service_name,
+            ]
+        ).casefold()
+        if needle and needle not in haystack:
+            continue
+        submission = latest.get(str(document["id"])) or {}
+        submitted_at = submission.get("created_at") or document.get("updated_at")
+        waiting_days = None
+        submitted_dt = _parse_datetime(submitted_at)
+        if submitted_dt is not None:
+            now = app_now()
+            waiting_days = max(0, (now.date() - submitted_dt.astimezone(now.tzinfo).date()).days)
+        items.append(
+            {
+                "id": str(document["id"]),
+                "title": normalize_text(document.get("title")),
+                "service_name": service_name,
+                "office_code": str(document.get("office_code") or ""),
+                "office_name": normalize_text(document.get("office")),
+                "doc_category": str(document.get("doc_category") or "") or None,
+                "is_sample": bool(document.get("is_sample")),
+                "submitted_at": submitted_at,
+                "submission_no": submission.get("submission_no"),
+                "waiting_days": waiting_days,
+            }
+        )
+
+    total = len(items)
+    total_pages = max(1, ceil(total / page_size))
+    start = (page - 1) * page_size
+    return {
+        "items": items[start:start + page_size],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+
+
+def _review_document(document_id: str) -> dict:
+    document = repository_admin.get_review_document(document_id)
+    if document is None:
+        raise ReviewProblem(404, "not_found", "Document not found.")
+    if str(document.get("status") or "") != "pending":
+        raise ReviewProblem(409, "not_pending", "This document is not waiting for review.")
+    return document
+
+
+def _ocr_summary(document_id: str) -> dict | None:
+    try:
+        extraction = repository_admin.get_source_extraction(document_id)
+    except Exception:
+        return None
+    if not extraction or not extraction.get("ocr_used"):
+        return None
+    verified_by = str(extraction.get("ocr_verified_by") or "") or None
+    verified_by_name = verified_by
+    if verified_by:
+        try:
+            profile = repository_admin.get_admin_profile(verified_by)
+            if profile:
+                verified_by_name = str(profile.get("full_name") or profile.get("email") or verified_by)
+        except Exception:
+            pass
+    return {
+        "used": True,
+        "confidence": extraction.get("ocr_confidence"),
+        "engine": extraction.get("ocr_engine"),
+        "verified": bool(extraction.get("ocr_verified_at")),
+        "verified_at": extraction.get("ocr_verified_at"),
+        "verified_by": verified_by,
+        "verified_by_name": verified_by_name,
+        "low_confidence_pages": extraction.get("low_confidence_pages") or [],
+    }
+
+
+def _extraction_summary(document_id: str) -> dict | None:
+    try:
+        extraction = repository_admin.get_source_extraction(document_id)
+        revisions = repository_admin.list_extraction_revisions(document_id)
+    except Exception:
+        return None
+    if not extraction:
+        return None
+    report = extraction.get("quality") or {}
+    confirmed_by_name = str(report.get("confirmed_by_name") or "") or None
+    if not confirmed_by_name and extraction.get("confirmed_by"):
+        try:
+            profile = repository_admin.get_admin_profile(str(extraction["confirmed_by"]))
+            if profile:
+                confirmed_by_name = str(profile.get("full_name") or profile.get("email") or "")
+        except Exception:
+            pass
+    return {
+        "revision": int(extraction.get("revision") or 1),
+        "edited": bool(extraction.get("edited")),
+        "edited_by": str((revisions[0] if revisions else {}).get("changed_by_name") or "") or None,
+        "edited_at": (revisions[0] if revisions else {}).get("created_at"),
+        "confirmed_by": str(extraction.get("confirmed_by") or "") or None,
+        "confirmed_by_name": confirmed_by_name,
+        "confirmed_at": extraction.get("confirmed_at"),
+        "needs_confirmation": bool(extraction.get("needs_confirmation") or report.get("needs_confirmation")),
+        "quality_score": extraction.get("quality_score"),
+        "issues": extraction.get("issues") or [],
+        "extractor_version": str(extraction.get("extractor_version") or "") or None,
+    }
+
+
+@router.get("/review/{document_id}")
+def review_detail(document_id: str, admin: dict = Depends(require_admin)) -> dict:
+    try:
+        document_id = _parse_uuid(document_id)
+        document = _review_document(document_id)
+        ocr = _ocr_summary(document_id)
+        extraction_summary = _extraction_summary(document_id)
+        extraction = repository_admin.get_source_extraction(document_id)
+        chunks = repository_admin.get_document_chunks(document_id)
+        index_run = repository_admin.get_latest_index_run(document_id)
+        checks = _evaluate_document(document_id, document, chunks, index_run)
+        approval_blockers = repository_service.approval_blockers(document, chunks, index_run)
+        stored_fields = repository_admin.get_admin_document_fields(document_id)
+        fields = build_review_fields(document, chunks, stored_fields)
+        field_status = dict(document.get("field_status") or {})
+        revision = source_metadata.extraction_revision(extraction)
+        stored_suggestions = source_metadata.stored_suggestions(document_id, revision)
+        reviews = repository_admin.get_document_reviews(document_id)
+        submission = next((row for row in reviews if row.get("action") == "submitted"), None)
+        service = repository_admin.get_service_record(str(document.get("service_id") or "")) if document.get("service_id") else None
+        creator = str(document.get("created_by") or "")
+        same_actor = bool(creator) and creator == str(admin.get("user_id") or "")
+        return {
+            "document": {
+                "id": str(document["id"]),
+                "title": normalize_text(document.get("title")),
+                "doc_type": str(document.get("doc_type") or "pdf"),
+                "source_format": str(document.get("source_format") or document.get("doc_type") or "pdf"),
+                "mime_type": str(document.get("mime_type") or ""),
+            "ocr": ocr,
+            "extraction": extraction_summary,
+            "status": str(document.get("status") or ""),
+
+                "service_id": str(document.get("service_id") or "") or None,
+                "service_name": str((service or {}).get("name") or ""),
+                "office_code": str(document.get("office_code") or ""),
+                "office_name": normalize_text(document.get("office")),
+                "doc_category": str(document.get("doc_category") or "") or None,
+                "document_date": str(document.get("document_date") or "")[:10] or None,
+                "effective_date": str(document.get("effective_date") or "")[:10] or None,
+                "validity_until": str(document.get("validity_until") or "")[:10] or None,
+                "source_url": str(document.get("source_url") or "") or None,
+                "is_sample": bool(document.get("is_sample")),
+                "page_count": int(document.get("page_count") or 0) or None,
+                "has_original_file": bool(document.get("file_path")),
+                "created_by": creator or None,
+                "created_at": document.get("created_at"),
+                "updated_at": document.get("updated_at"),
+            },
+            "submission": {
+                "submission_no": (submission or {}).get("submission_no"),
+                "submitted_at": (submission or {}).get("created_at"),
+                "actor_name": (submission or {}).get("actor_name"),
+                "note": (submission or {}).get("note"),
+            } if submission else None,
+            "index": public_run(index_run),
+            "chunker_version": (index_run or {}).get("chunker_version"),
+            "integrity": (index_run or {}).get("integrity") or {},
+            "field_evidence": {
+                str(item.get("key") or ""): {
+                    "evidence_chunk_id": item.get("evidence_chunk_id"),
+                    "citation": item.get("citation"),
+                    "status": item.get("status"),
+                }
+                for item in fields
+            },
+            "checks": checks["checks"],
+            "blocking": checks["blocking"],
+            "approval_blockers": approval_blockers,
+            "errors": checks["errors"],
+            "warnings": checks["warnings"],
+            "fingerprint": checks["fingerprint"],
+            "fields": fields,
+            "field_status": field_status,
+            "field_suggestions": source_metadata.stored_suggestion_api(stored_suggestions, field_status),
+            "suggestions_stale": source_metadata.suggestions_stale(document, extraction),
+            "passages_total": len(chunks),
+            "history": [
+                {
+                    "id": str(row.get("id") or ""),
+                    "action": str(row.get("action") or ""),
+                    "submission_no": int(row.get("submission_no") or 0),
+                    "actor_name": str(row.get("actor_name") or ""),
+                    "note": str(row.get("note") or "") or None,
+                    "created_at": row.get("created_at"),
+                }
+                for row in reviews
+            ],
+            "self_approval": {
+                "same_actor": same_actor,
+                "allowed": allow_self_approval() or not same_actor,
+            },
+        }
+    except ReviewProblem as problem:
+        raise _problem(problem)
+
+
+@router.get("/review/{document_id}/passages")
+def review_passages(
+    document_id: str,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    try:
+        document_id = _parse_uuid(document_id)
+        _review_document(document_id)
+        if len(q.strip()) > 100:
+            raise ReviewProblem(422, "invalid_query", "Search text must be 100 characters or fewer.")
+        if page < 1:
+            raise ReviewProblem(422, "invalid_query", "Page must be 1 or greater.")
+        if page_size < 1 or page_size > 50:
+            raise ReviewProblem(422, "invalid_query", "Page size must be between 1 and 50.")
+        chunks = repository_admin.get_document_chunks(document_id)
+        needle = q.strip().casefold()
+        if needle:
+            chunks = [
+                chunk
+                for chunk in chunks
+                if needle in normalize_text(chunk.get("content")).casefold()
+                or needle in normalize_text(chunk.get("section")).casefold()
+            ]
+        total = len(chunks)
+        total_pages = max(1, ceil(total / page_size))
+        start = (page - 1) * page_size
+        items = []
+        for chunk in chunks[start:start + page_size]:
+            content = normalize_text(chunk.get("content"))
+            items.append(
+                {
+                    "id": str(chunk.get("id") or ""),
+                    "position": int(chunk.get("position") or 0),
+                    "section": str(chunk.get("section") or "") or None,
+                    "page_number": int(chunk.get("page_number") or 1),
+                    "content": content,
+                    "char_count": int(chunk.get("char_count") or len(content)),
+                    "chunker_version": chunk.get("chunker_version"),
+                    "field_keys": list(chunk.get("field_keys") or []),
+                    "kind": (chunk.get("quality") or {}).get("kind") if isinstance(chunk.get("quality"), dict) else None,
+                    "char_start": chunk.get("char_start"),
+                    "char_end": chunk.get("char_end"),
+                }
+            )
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+        }
+    except ReviewProblem as problem:
+        raise _problem(problem)
+
+
+@router.get("/review/{document_id}/page/{page_number}")
+def review_page(
+    document_id: str,
+    page_number: int,
+    admin: dict = Depends(require_admin),
+):
+    try:
+        enforce_admin_rate_limit(admin, "page")
+        document_id = _parse_uuid(document_id)
+        document = _review_document(document_id)
+        image = render_page(str(document.get("file_path") or "") or None, page_number)
+        return Response(
+            content=image,
+            media_type="image/png",
+            headers={
+                "Content-Disposition": f'inline; filename="page-{page_number}.png"',
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "no-store",
+            },
+        )
+    except ReviewProblem as problem:
+        raise _problem(problem)
+
+
+@router.post("/review/{document_id}/decide")
+def decide_review(
+    document_id: str,
+    payload: DecisionRequest,
+    request: Request,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    try:
+        enforce_admin_rate_limit(admin, "decision")
+        document_id = _parse_uuid(document_id)
+        document = _review_document(document_id)
+
+        expected = _parse_datetime(payload.expected_updated_at)
+        current = _parse_datetime(document.get("updated_at"))
+        if expected is None or current is None or expected != current:
+            raise ReviewProblem(409, "stale_document", "This document changed elsewhere. Reload and try again.")
+
+        note = _clean_note(payload.note)
+        if payload.action in {"changes_requested", "rejected"} and (note is None or len(note) < 5):
+            raise ReviewProblem(422, "note_required", "Add a note explaining this decision.")
+
+        ocr = _ocr_summary(document_id)
+        if payload.action == "approved" and ocr and not ocr["verified"]:
+            raise ReviewProblem(
+                422,
+                "ocr_not_verified",
+                "Confirm that the OCR text matches the pages before approving this document.",
+                {"ocr_verified": "Confirm that the OCR text matches the pages before approving."},
+            )
+
+        chunks = repository_admin.get_document_chunks(document_id)
+        index_run = repository_admin.get_latest_index_run(document_id)
+        checks = _evaluate_document(document_id, document, chunks, index_run)
+        if payload.action == "approved":
+            blockers = repository_service.approval_blockers(document, chunks, index_run)
+            if blockers:
+                fields = {item["code"]: item["message"] for item in blockers}
+                raise ReviewProblem(
+                    422,
+                    "checks_failed",
+                    "; ".join(_blocker_text(item) for item in blockers),
+                    fields,
+                )
+        if payload.action == "approved" and checks["blocking"]:
+            fields = {
+                item["code"]: item["message"]
+                for item in checks["checks"]
+                if item["status"] == "error"
+            }
+            raise ReviewProblem(
+                422,
+                "review_blocked",
+                "Fix the blocking checks before approving this document.",
+                fields,
+            )
+
+        same_actor = str(document.get("created_by") or "") == str(admin.get("user_id") or "")
+        if payload.action == "approved" and same_actor and not allow_self_approval():
+            raise ReviewProblem(
+                403,
+                "self_approval_disabled",
+                "You cannot approve your own submission in this environment.",
+            )
+
+        raw_fields = [item.model_dump() for item in payload.fields] if payload.fields else None
+        if payload.action == "approved":
+            stored_fields = repository_admin.get_admin_document_fields(document_id)
+            effective_fields = build_decision_fields(
+                document,
+                chunks,
+                stored_fields,
+                raw_fields,
+            )
+        else:
+            effective_fields = raw_fields
+        try:
+            decision_fields = normalize_decision_fields(
+                effective_fields,
+                chunks,
+                str(document.get("service_id") or "") or None,
+            )
+        except FieldProblem as problem:
+            raise ReviewProblem(422, "validation_failed", problem.message, {problem.field: problem.message} if problem.field else None)
+
+        try:
+            result = repository_admin.decide_document_review(
+                document_id,
+                payload.action,
+                str(admin.get("user_id") or "") or None,
+                str(admin.get("full_name") or ""),
+                note,
+                current.isoformat(),
+                decision_fields,
+            )
+        except Exception as exc:
+            raise _rpc_failure(exc, reviewing=True)
+
+        action, label = DECISION_ACTIONS[payload.action]
+        write_audit(
+            admin,
+            action,
+            "document",
+            document_id,
+            normalize_text(document.get("title")),
+            f"{label} (submission {int(result.get('submission_no') or 0)})",
+            request,
+        )
+        published = payload.action == "approved" and bool(result.get("published"))
+        if published:
+            from app.services import repository
+
+            repository.clear_repository_caches()
+            publication = dict(result.get("publication") or {})
+            version = {
+                "id": str(publication.get("version_id") or ""),
+                "label": str(publication.get("label") or result.get("version_label") or ""),
+                "new_passages": publication.get("new_passages"),
+                "retired_passages": publication.get("retired_passages"),
+                "sources": publication.get("sources"),
+                "items": publication.get("items") or [],
+            }
+            write_publication_audit(admin, publication, version, request)
+        return {
+            "status": str(result.get("status") or ""),
+            "submission_no": int(result.get("submission_no") or 0),
+            "published": published,
+            "version_label": str(result.get("version_label") or "") if published else None,
+            "published_at": result.get("published_at") if published else None,
+            "message": f"Document {label.lower()}.",
+        }
+    except ReviewProblem as problem:
+        raise _problem(problem)
+
+
+===== app\admin\indexing\runner.py =====
+
+import hashlib
+import logging
+import threading
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from app.admin import repository_admin
+from app.admin.audit import write_audit
+from app.admin.indexing.chunker import CHUNKER_VERSION, build_passages
+from app.admin.indexing.config import (
+    embedding_backend,
+    embedding_batch_size,
+    embedding_dim,
+    embedding_model,
+    index_stale_seconds,
+    max_passages,
+)
+from app.admin.indexing.embedder import EmbeddingProblem, embed_texts, get_embedder
+from app.admin.indexing.integrity import evaluate_integrity, integrity_summary
+from app.admin.review.fingerprint import compute_document_fingerprint, document_fingerprint, normalize_text, sha256_text
+from app.admin.sources import metadata as source_metadata
+from app.admin.sources.field_extract import FIELD_TO_METADATA, REQUIRED_FIELDS, is_placeholder
+
+logger = logging.getLogger(__name__)
+
+TERMINAL_STATUSES = {"completed", "failed", "cancelled"}
+PROGRESS_WINDOW = 8
+EMBED_RETRIES = 3
+EMBED_BACKOFF_SECONDS = 0.25
+_progress_lock = threading.Lock()
+_batch_stats: defaultdict[str, list[tuple[float, int, bool]]] = defaultdict(list)
+_batch_counts: dict[str, int] = defaultdict(int)
+
+
+class IndexProblem(Exception):
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _is_stale(run: dict) -> bool:
+    if str(run.get("status") or "") != "running":
+        return False
+    heartbeat = _parse_datetime(run.get("heartbeat_at") or run.get("started_at"))
+    if heartbeat is None:
+        return False
+    return (datetime.now(timezone.utc) - heartbeat).total_seconds() >= index_stale_seconds()
+
+
+def _record_batch(run_id: str, count: int, duration: float, include_in_rate: bool) -> None:
+    with _progress_lock:
+        _batch_counts[run_id] += 1
+        _batch_stats[run_id].append((max(duration, 0.001), max(count, 0), include_in_rate))
+        _batch_stats[run_id] = _batch_stats[run_id][-PROGRESS_WINDOW:]
+
+
+def _progress_metrics(run: dict) -> tuple[float | None, float | None]:
+    run_id = str(run.get("id") or "")
+    total = int(run.get("total") or 0)
+    done = int(run.get("done") or 0)
+    with _progress_lock:
+        batches = _batch_counts.get(run_id, 0)
+        stats = list(_batch_stats.get(run_id, []))
+    usable = [entry for entry in stats if entry[2]]
+    if not usable:
+        return None, None
+    duration = sum(entry[0] for entry in usable)
+    count = sum(entry[1] for entry in usable)
+    if duration <= 0 or count <= 0:
+        return None, None
+    rate = count / duration
+    if str(run.get("status") or "") in TERMINAL_STATUSES:
+        return round(rate, 2), 0.0
+    if batches < 2 or done >= total:
+        return round(rate, 2), None
+    eta = max(0.0, (total - done) / rate)
+    return round(rate, 2), round(eta, 1)
+
+
+def _elapsed_seconds(run: dict, now: datetime) -> float:
+    started = _parse_datetime(run.get("started_at"))
+    if started is None:
+        return 0.0
+    return max(0.0, (now - started).total_seconds())
+
+
+def _phase_detail(run: dict, done: int, total: int) -> str | None:
+    if str(run.get("status") or "") != "running":
+        return None
+    phase = str(run.get("phase") or "")
+    if phase in {"cleaning", "chunking", "metadata", "verifying", "saving"}:
+        return phase
+    if total and done >= total:
+        return "saving"
+    if done == 0:
+        return "loading_model"
+    return "embedding"
+
+
+def index_embedding_batch_size() -> int:
+    return max(1, min(4, embedding_batch_size()))
+
+
+def _embed_key(model: str, text: str) -> str:
+    return hashlib.sha256(f"{model}\x00{text}".encode("utf-8")).hexdigest()
+
+
+def _resume_cache(document_id: str, embedder: Any) -> dict[str, list[float]]:
+    cache: dict[str, list[float]] = {}
+    model = str(getattr(embedder, "name", "") or "")
+    if not model:
+        return cache
+    try:
+        existing = repository_admin.get_document_chunks(document_id)
+    except Exception:
+        return cache
+    for chunk in existing or []:
+        vector = chunk.get("embedding")
+        content = str(chunk.get("content") or "")
+        metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
+        if not content or not isinstance(vector, list) or not vector:
+            continue
+        if str(metadata.get("embedding_model") or "") != model:
+            continue
+        cache[_embed_key(model, content)] = [float(value) for value in vector]
+    return cache
+
+
+def embed_passages(
+    texts: list[str],
+    embedder: Any,
+    batch_size: int,
+    on_batch: Callable[[int, float], bool] | None = None,
+    cache: dict[str, list[float]] | None = None,
+) -> list[list[float]]:
+    vectors: list[list[float]] = []
+    size = max(1, batch_size)
+    model = str(getattr(embedder, "name", "") or "")
+    resume = cache if cache is not None else {}
+    for start in range(0, len(texts), size):
+        batch = texts[start:start + size]
+        keys = [_embed_key(model, text) for text in batch]
+        missing = [(index, text) for index, (text, key) in enumerate(zip(batch, keys)) if key not in resume]
+        began = time.perf_counter()
+        if missing:
+            encoded: list[list[float]] | None = None
+            last_problem: Exception | None = None
+            for attempt in range(EMBED_RETRIES):
+                try:
+                    encoded = embed_texts([text for _, text in missing], embedder=embedder)
+                    break
+                except EmbeddingProblem as problem:
+                    last_problem = problem
+                except Exception as exc:  # pragma: no cover - defensive
+                    last_problem = exc
+                if attempt + 1 < EMBED_RETRIES:
+                    time.sleep(EMBED_BACKOFF_SECONDS * (2 ** attempt))
+            if encoded is None:
+                if isinstance(last_problem, EmbeddingProblem):
+                    raise last_problem
+                raise EmbeddingProblem(
+                    "embedding_failed",
+                    "The passages could not be embedded after repeated attempts.",
+                ) from last_problem
+            if len(encoded) != len(missing):
+                raise EmbeddingProblem(
+                    "embedding_count_mismatch",
+                    f"Expected {len(missing)} vectors but generated {len(encoded)}.",
+                )
+            for (index, text), vector in zip(missing, encoded):
+                resume[keys[index]] = [float(value) for value in vector]
+        vectors.extend(list(resume[key]) for key in keys)
+        duration = time.perf_counter() - began
+        if on_batch is not None and not on_batch(len(batch), duration):
+            break
+    return vectors
+
+
+def reap_stale_run(document_id: str) -> dict | None:
+    running = repository_admin.get_running_index_run(document_id)
+    if running is None or not _is_stale(running):
+        return running
+    try:
+        repository_admin.update_index_run(
+            str(running["id"]),
+            {
+                "status": "failed",
+                "error_code": "index_stale",
+                "finished_at": _now_iso(),
+            },
+        )
+    except Exception:
+        logger.exception("Could not mark stale index run %s", running.get("id"))
+        return running
+    return None
+
+
+def _chunk_provenance_problem(payload: list[dict]) -> str | None:
+    revisions = {item.get("extraction_revision") for item in payload}
+    hashes = {item.get("clean_text_sha256") for item in payload}
+    if len(revisions) > 1 or len(hashes) > 1:
+        return "inconsistent_chunk_provenance"
+    return None
+
+
+def _execute(
+    run_id: str,
+    document_id: str,
+    document: dict,
+    passages: list[dict],
+    admin_id: str | None,
+    admin_name: str,
+) -> None:
+    integrity: dict | None = None
+    try:
+        embedder = get_embedder()
+        repository_admin.update_index_run(
+            run_id,
+            {
+                "embedding_model": str(getattr(embedder, "name", "")),
+                "embedding_dim": int(getattr(embedder, "dim", 0) or 0),
+                "is_stub": bool(getattr(embedder, "is_stub", False)),
+                "heartbeat_at": _now_iso(),
+            },
+        )
+        resume = _resume_cache(document_id, embedder)
+        model_name = str(getattr(embedder, "name", "") or "")
+        reused = sum(1 for item in passages if _embed_key(model_name, item["content"]) in resume)
+        total = len(passages)
+        done = 0
+
+        def _after_batch(count: int, duration: float) -> bool:
+            nonlocal done
+            _record_batch(run_id, count, duration, include_in_rate=done > 0)
+            done = min(total, done + count)
+            repository_admin.update_index_run(
+                run_id,
+                {
+                    "done": done,
+                    "heartbeat_at": _now_iso(),
+                },
+            )
+            current = repository_admin.get_index_run(run_id)
+            return current is not None and str(current.get("status") or "") == "running"
+
+        texts = [item["content"] for item in passages]
+        vectors = embed_passages(
+            texts,
+            embedder,
+            index_embedding_batch_size(),
+            _after_batch,
+            cache=resume,
+        )
+        if len(vectors) != total or any(
+            vector is None or not isinstance(vector, list) or not vector for vector in vectors
+        ):
+            current = repository_admin.get_index_run(run_id)
+            if current is not None and str(current.get("status") or "") != "running":
+                return
+            raise EmbeddingProblem(
+                "embedding_count_mismatch",
+                f"Expected {total} vectors but generated {len(vectors)}.",
+            )
+
+        current = repository_admin.get_index_run(run_id)
+        if current is None or str(current.get("status") or "") != "running":
+            return
+        document = dict(document)
+        document["chunker_version"] = (
+            (current or {}).get("chunker_version")
+            or document.get("chunker_version")
+            or CHUNKER_VERSION
+        )
+        document["embedding_model"] = (
+            (current or {}).get("embedding_model")
+            or document.get("embedding_model")
+            or str(getattr(embedder, "name", "") or "")
+        )
+        repository_admin.update_index_run(
+            run_id,
+            {
+                "phase": "verifying",
+                "done": total,
+                "heartbeat_at": _now_iso(),
+            },
+        )
+        payload: list[dict] = []
+        for passage, vector in zip(passages, vectors):
+            item = dict(passage)
+            item["embedding"] = vector
+            metadata = dict(item.get("metadata") or {})
+            metadata["embedding_model"] = model_name
+            item["metadata"] = metadata
+            payload.append(item)
+
+        result = evaluate_integrity(
+            chunks=payload,
+            run=current,
+            clean_text=document.get("clean_text"),
+            embedder=embedder,
+            facts=document.get("facts"),
+        )
+        integrity = integrity_summary(result)
+        try:
+            repository_admin.replace_index_integrity_checks(
+                document_id,
+                run_id,
+                [
+                    {
+                        **item,
+                        "detail": {
+                            **(item.get("detail") or {}),
+                            "status": item.get("status"),
+                            "message": item.get("message"),
+                        },
+                    }
+                    for item in result.get("checks") or []
+                ],
+            )
+        except Exception:
+            logger.exception("Could not save index integrity checks for %s", document_id)
+        if not result.get("ok"):
+            raise EmbeddingProblem(
+                "integrity_failed",
+                "Index integrity checks failed: " + ", ".join(result.get("failed") or []) + ".",
+            )
+
+        repository_admin.update_index_run(
+            run_id,
+            {
+                "phase": "saving",
+                "done": total,
+                "heartbeat_at": _now_iso(),
+            },
+        )
+
+        provenance_problem = _chunk_provenance_problem(payload)
+        if provenance_problem:
+            raise EmbeddingProblem(
+                provenance_problem,
+                "The passages mix different extraction revisions. Index the source again.",
+            )
+        inserted = repository_admin.replace_document_chunks(
+            document_id,
+            payload,
+            status=str(document.get("status") or ""),
+        )
+        missing = repository_admin.count_missing_embeddings(document_id)
+        if inserted != len(payload) or missing:
+            raise EmbeddingProblem(
+                "embedding_count_mismatch",
+                f"Saved {inserted} of {len(payload)} passages with {missing} missing vectors.",
+            )
+        run_row = repository_admin.get_index_run(run_id) or current or {}
+        extraction_row = repository_admin.get_source_extraction(document_id) or {}
+        fingerprint, _fp_payload = compute_document_fingerprint(
+            document,
+            payload,
+            extraction=extraction_row or None,
+            index_run=run_row,
+            clean_text_sha256=run_row.get("clean_text_sha256") or document.get("clean_text_sha256"),
+        )
+        repository_admin.update_index_run(
+            run_id,
+            {
+                "status": "completed",
+                "phase": "completed",
+                "chunk_count": inserted,
+                "fingerprint": fingerprint,
+                "integrity": integrity,
+                "warnings": result.get("warnings") or [],
+                "resumed_from": reused,
+                "finished_at": _now_iso(),
+                "heartbeat_at": _now_iso(),
+            },
+        )
+        write_audit(
+            {"user_id": admin_id, "full_name": admin_name} if admin_id else None,
+            "document_index_completed",
+            "document",
+            document_id,
+            str(document.get("title") or ""),
+            f"Indexed {inserted} passages",
+            None,
+        )
+    except EmbeddingProblem as problem:
+        repository_admin.update_index_run(
+            run_id,
+            {
+                "status": "failed",
+                "error_code": problem.code,
+                "integrity": integrity or {},
+                "finished_at": _now_iso(),
+            },
+        )
+        write_audit(
+            {"user_id": admin_id, "full_name": admin_name} if admin_id else None,
+            "document_index_failed",
+            "document",
+            document_id,
+            str(document.get("title") or ""),
+            problem.message,
+            None,
+        )
+    except Exception:
+        logger.exception("Indexing failed for document %s", document_id)
+        try:
+            repository_admin.update_index_run(
+                run_id,
+                {
+                    "status": "failed",
+                    "error_code": "index_failed",
+                    "finished_at": _now_iso(),
+                },
+            )
+        except Exception:
+            logger.exception("Could not record index failure for %s", document_id)
+        write_audit(
+            {"user_id": admin_id, "full_name": admin_name} if admin_id else None,
+            "document_index_failed",
+            "document",
+            document_id,
+            str(document.get("title") or ""),
+            "Indexing failed.",
+            None,
+        )
+
+
+def _has_value(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        text = value.strip()
+        return bool(text) and not is_placeholder(text)
+    if isinstance(value, (list, tuple, set)):
+        return any(_has_value(item) for item in value)
+    if isinstance(value, dict):
+        return any(_has_value(item) for item in value.values())
+    return True
+
+
+def _required_value(document: dict, values: dict, field: str) -> object:
+    if field == "service":
+        return document.get("service_id") or values.get("service_id")
+    if field == "issuing_office":
+        return document.get("office_code") or values.get("office_code")
+    if field == "source_link":
+        return document.get("source_url") or values.get("source_url")
+    if field == "valid_from":
+        return values.get("valid_from") or document.get("effective_date")
+    if field == "valid_until":
+        return values.get("valid_until") or document.get("validity_until")
+    return values.get(FIELD_TO_METADATA.get(field, field))
+
+
+def _missing_required_fields(document: dict) -> list[str]:
+    values = document.get("service_fields") or {}
+    if not isinstance(values, dict):
+        values = {}
+    field_status = document.get("field_status") or {}
+    if not isinstance(field_status, dict):
+        field_status = {}
+    missing: list[str] = []
+    for field in REQUIRED_FIELDS:
+        if str(field_status.get(field) or "") == "admin_confirmed_absent":
+            continue
+        if not _has_value(_required_value(document, values, field)):
+            missing.append(field)
+    return missing
+
+
+def _document_facts(document: dict, extraction: dict, clean_text_sha256: str | None) -> dict:
+    values = document.get("service_fields") or {}
+    if not isinstance(values, dict):
+        values = {}
+    facts: dict = {}
+    for key in (
+        "fees",
+        "processing_time",
+        "requirements",
+        "conditions",
+        "valid_from",
+        "valid_until",
+    ):
+        value = values.get(key)
+        if value not in (None, "", []):
+            facts[key] = value
+    facts.setdefault("valid_from", document.get("effective_date"))
+    facts.setdefault("valid_until", document.get("validity_until"))
+    office = document.get("office") or document.get("office_code") or values.get("office_code")
+    if office:
+        facts["issuing_office"] = office
+    source_url = document.get("source_url") or values.get("source_url")
+    if source_url:
+        facts["source_link"] = source_url
+    title = str(document.get("title") or "").strip()
+    if title:
+        facts["service_name"] = title
+    facts["field_status"] = document.get("field_status") or {}
+    facts["extraction_revision"] = int(extraction.get("revision") or 1)
+    facts["clean_text_sha256"] = clean_text_sha256
+    return facts
+
+
+def _clean_text_sha256(document_id: str, extraction: dict) -> tuple[str | None, str | None]:
+    revision = source_metadata.extraction_revision(extraction)
+    computed = source_metadata.build_clean(extraction)
+    computed_hash = str(computed.get("text_sha256") or "")
+    if not str(computed.get("text") or "").strip() or not computed_hash:
+        return None, "clean_text_stale"
+    try:
+        stored = repository_admin.get_document_clean_text(document_id)
+    except Exception:
+        stored = None
+    if stored is None:
+        return None, "clean_text_stale"
+    try:
+        stored_revision = int(stored.get("extraction_revision") or 0)
+    except (TypeError, ValueError):
+        stored_revision = 0
+    if stored_revision != revision:
+        return None, "clean_text_stale"
+    if str(stored.get("text_sha256") or "") != computed_hash:
+        return None, "clean_text_stale"
+    return computed_hash, None
+
+
+def _start_index(
+    document_id: str,
+    admin: dict,
+    allowed_statuses: set[str],
+    invalid_code: str,
+    invalid_message: str,
+) -> dict:
+    document = repository_admin.get_source_document(document_id)
+    if document is None:
+        raise IndexProblem(404, "not_found", "Document not found.")
+    status = str(document.get("status") or "")
+    if status not in allowed_statuses:
+        raise IndexProblem(409, invalid_code, invalid_message)
+    if int(document.get("wizard_step") or 1) < 4:
+        raise IndexProblem(409, "metadata_required", "Save the source details before indexing.")
+
+    # A submitted snapshot must not survive re-indexing. Invalidate pending
+    # submission first so the document returns to draft before chunk replacement.
+    if status == "pending":
+        try:
+            repository_admin.invalidate_submission_for_reindex(
+                document_id,
+                str(admin.get("user_id") or "") or None,
+                str(admin.get("full_name") or admin.get("name") or "Admin"),
+                "Indexing restarted; previous submission invalidated.",
+            )
+        except Exception:
+            # If RPC not deployed yet, fall back to explicit status guard below.
+            pass
+        document = repository_admin.get_source_document(document_id) or document
+        status = str(document.get("status") or "")
+        if status != "draft":
+            raise IndexProblem(409, "not_a_draft", "This submission could not be returned to draft for re-indexing.")
+
+    running = reap_stale_run(document_id)
+    if running is not None:
+        raise IndexProblem(409, "index_running", "Indexing is already running for this document.")
+
+    extraction = repository_admin.get_source_extraction(document_id)
+    if extraction is None:
+        raise IndexProblem(422, "extraction_required", "Extract the source text before indexing.")
+    if not extraction.get("confirmed_at"):
+        raise IndexProblem(
+            422,
+            "extraction_not_confirmed",
+            "Confirm the extraction quality before indexing.",
+        )
+    clean_text_sha256, clean_problem = _clean_text_sha256(document_id, extraction)
+    if clean_problem:
+        raise IndexProblem(
+            422,
+            clean_problem,
+            "The cleaned source text is out of date. Rebuild it before indexing.",
+        )
+    missing_fields = _missing_required_fields(document)
+    if missing_fields:
+        raise IndexProblem(
+            422,
+            "metadata_incomplete",
+            "Complete or confirm these fields before indexing: " + ", ".join(missing_fields) + ".",
+        )
+    index_extraction = dict(extraction)
+    index_extraction.setdefault("source_format", document.get("source_format") or document.get("doc_type"))
+    index_extraction["clean_text_sha256"] = clean_text_sha256
+    clean_row = repository_admin.get_document_clean_text(document_id) or {}
+    clean_blocks = clean_row.get("blocks") or index_extraction.get("blocks") or []
+    facts = _document_facts(document, extraction, clean_text_sha256)
+    limit = max_passages()
+    passages = build_passages(
+        clean_blocks,
+        extraction=index_extraction,
+        facts=facts,
+        passage_limit=limit + 1,
+    )
+    if not passages:
+        raise IndexProblem(422, "no_passages", "No readable passages were found in this source.")
+    if len(passages) > limit:
+        raise IndexProblem(
+            422,
+            "too_many_passages",
+            f"This source produces more than {limit} passages. Split or shorten it before indexing.",
+        )
+
+    source_document = dict(document)
+    source_document["extractor_version"] = str(extraction.get("extractor_version") or "") or str(document.get("extractor_version") or "") or None
+    source_document["extraction_revision"] = int(extraction.get("revision") or document.get("extraction_revision") or 1)
+    source_document["extraction_schema_version"] = int(extraction.get("schema_version") or document.get("extraction_schema_version") or 1)
+    source_document["clean_text_sha256"] = clean_text_sha256
+    source_document["clean_text"] = {
+        "text": str(clean_row.get("text") or ""),
+        "blocks": clean_blocks,
+    }
+    source_document["facts"] = facts
+    canonical_extraction = {
+        "extractor_version": source_document.get("extractor_version"),
+        "revision": source_document.get("extraction_revision"),
+        "schema_version": source_document.get("extraction_schema_version"),
+    }
+
+    admin_id = str(admin.get("user_id") or "") or None
+    try:
+        run = repository_admin.create_index_run(
+            {
+                "document_id": document_id,
+                "status": "running",
+                "phase": "embedding",
+                "total": len(passages),
+                "done": 0,
+                "started_by": admin_id,
+                "started_at": _now_iso(),
+                "heartbeat_at": _now_iso(),
+                "embedding_model": embedding_model(),
+                "embedding_dim": embedding_dim(),
+                "is_stub": embedding_backend() == "stub",
+                "chunker_version": CHUNKER_VERSION,
+                "clean_text_sha256": clean_text_sha256,
+            }
+        )
+    except repository_admin.IndexRunConflict:
+        # The DB already enforces one running run per document. Another request
+        # won the race; return that run instead of creating a second one.
+        running = repository_admin.get_running_index_run(document_id)
+        if running is not None:
+            return running
+        raise IndexProblem(409, "index_running", "Indexing is already running for this document.")
+    if run is None:
+        raise IndexProblem(500, "index_start_failed", "Indexing could not be started.")
+
+    thread = threading.Thread(
+        target=_execute,
+        args=(
+            str(run["id"]),
+            document_id,
+            source_document,
+            passages,
+            admin_id,
+            str(admin.get("full_name") or ""),
+        ),
+        daemon=True,
+    )
+    thread.start()
+    return run
+
+
+def start_index(document_id: str, admin: dict) -> dict:
+    return _start_index(
+        document_id,
+        admin,
+        {"draft"},
+        "not_a_draft",
+        "Only draft documents can be indexed.",
+    )
+
+
+def start_review_index(document_id: str, admin: dict) -> dict:
+    return _start_index(
+        document_id,
+        admin,
+        {"pending"},
+        "not_in_review",
+        "Only documents in review can be re-indexed.",
+    )
+
+
+def cancel_index(document_id: str) -> dict:
+    running = repository_admin.get_running_index_run(document_id)
+    if running is None:
+        raise IndexProblem(409, "index_not_running", "Indexing is not running for this document.")
+    updated = repository_admin.update_index_run(
+        str(running["id"]),
+        {
+            "status": "cancelled",
+            "finished_at": _now_iso(),
+        },
+    )
+    return updated or running
+
+
+def get_index_state(document_id: str) -> dict | None:
+    document = repository_admin.get_source_document(document_id)
+    if document is None:
+        return None
+    running = reap_stale_run(document_id)
+    run = running or repository_admin.get_latest_index_run(document_id)
+    return {
+        "document": document,
+        "run": run,
+        "passages": repository_admin.count_document_chunks(document_id),
+    }
+
+
+def public_run(run: dict | None, now: datetime | None = None) -> dict | None:
+    if not run:
+        return None
+    total = int(run.get("total") or 0)
+    done = int(run.get("done") or 0)
+    percent = round((done / total) * 100, 1) if total else 0.0
+    rate, eta = _progress_metrics(run)
+    integrity = run.get("integrity") if isinstance(run.get("integrity"), dict) else {}
+    warnings = run.get("warnings") if isinstance(run.get("warnings"), list) else []
+    return {
+        "id": str(run.get("id") or ""),
+        "status": str(run.get("status") or ""),
+        "phase": str(run.get("phase") or "") or None,
+        "total": total,
+        "done": done,
+        "percent": percent,
+        "chunk_count": int(run.get("chunk_count") or 0) if run.get("chunk_count") is not None else None,
+        "embedding_model": str(run.get("embedding_model") or "") or None,
+        "embedding_dim": int(run.get("embedding_dim") or 0) or None,
+        "is_stub": bool(run.get("is_stub")),
+        "error_code": str(run.get("error_code") or "") or None,
+        "chunker_version": str(run.get("chunker_version") or "") or None,
+        "clean_text_sha256": str(run.get("clean_text_sha256") or "") or None,
+        "integrity": integrity,
+        "warnings": warnings,
+        "resumed_from": int(run.get("resumed_from") or 0) or None,
+        "ready": str(run.get("status") or "") == "completed" and bool(integrity.get("ok")),
+        "started_at": run.get("started_at"),
+        "finished_at": run.get("finished_at"),
+        "elapsed_seconds": round(_elapsed_seconds(run, now or datetime.now(timezone.utc)), 1),
+        "passages_per_second": rate,
+        "eta_seconds": eta,
+        "phase_detail": _phase_detail(run, done, total),
+    }
+
+
+===== app\admin\indexing\router.py =====
+
+import asyncio
+import json
+import threading
+import time
+import uuid
+from collections import defaultdict
+
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import StreamingResponse
+
+from app.admin import repository_admin
+from app.admin.audit import write_audit
+from app.admin.indexing import runner
+from app.admin.indexing.config import max_passages
+from app.admin.indexing.embedder import EmbeddingProblem
+from app.admin.indexing.runner import IndexProblem
+from app.admin.review.fingerprint import evaluate_index_freshness, normalize_text
+from app.admin.security import admin_http_exception, enforce_admin_rate_limit, require_admin
+
+router = APIRouter(prefix="/api/admin", tags=["admin-indexing"])
+
+STREAM_POLL_SECONDS = 0.3
+STREAM_KEEPALIVE_SECONDS = 15
+STREAM_MAX_SECONDS = 30 * 60
+MAX_STREAMS_PER_ADMIN = 3
+TERMINAL_STATUSES = {"completed", "failed", "cancelled", "idle"}
+_stream_lock = threading.Lock()
+_active_streams: dict[str, set[str]] = defaultdict(set)
+
+
+def _problem(problem: IndexProblem):
+    return admin_http_exception(problem.status_code, problem.code, problem.message)
+
+
+def _parse_uuid(value: str) -> str:
+    from uuid import UUID
+
+    try:
+        return str(UUID(value))
+    except (ValueError, TypeError, AttributeError):
+        raise IndexProblem(400, "invalid_id", "Document ID must be a valid UUID.")
+
+
+def _state_response(document: dict, run: dict | None, passages: int) -> dict:
+    status = str((run or {}).get("status") or "idle")
+    running = status == "running"
+    extraction = repository_admin.get_source_extraction(str(document["id"]))
+    completed = status == "completed"
+    chunks = repository_admin.get_document_chunks(str(document["id"]))
+    clean = repository_admin.get_document_clean_text(str(document["id"])) or {}
+    clean_sha = str(clean.get("sha256") or clean.get("text_sha256") or document.get("clean_text_sha256") or "") or None
+    freshness = evaluate_index_freshness(
+        document,
+        chunks,
+        extraction=extraction,
+        index_run=run,
+        clean_text_sha256=clean_sha,
+    )
+    stale = bool(freshness["stale"])
+    stale_components = list(freshness["stale_components"])
+    clean_text_stale = bool(freshness["clean_text_stale"])
+    document_status = str(document.get("status") or "")
+    public = runner.public_run(run)
+    integrity = (public or {}).get("integrity") or {}
+    failed = [str(key) for key in (integrity.get("failed") or [])]
+    if extraction is None:
+        reason_code = "extraction_required"
+    elif not extraction.get("confirmed_at"):
+        reason_code = "extraction_not_confirmed"
+    elif run is None:
+        reason_code = "index_missing"
+    elif running:
+        reason_code = "index_running"
+    elif status in {"failed", "cancelled"}:
+        reason_code = str(run.get("error_code") or "index_failed")
+    elif not completed:
+        reason_code = "index_missing"
+    elif clean_text_stale or stale:
+        reason_code = "index_stale"
+    elif integrity and not integrity.get("ok", True):
+        reason_code = "coverage_failed" if "coverage" in failed else "integrity_failed"
+    elif not passages:
+        reason_code = "no_passages"
+    else:
+        reason_code = "ready"
+    warnings: list[str] = []
+    if stale:
+        warnings.append("The source or extraction changed after indexing. Re-run indexing to refresh passages.")
+    if clean_text_stale:
+        warnings.append("The cleaned source text changed after indexing. Re-run indexing.")
+    if completed and integrity and not integrity.get("ok", True):
+        warnings.append("Index integrity checks failed" + (f": {', '.join(failed)}." if failed else "."))
+    return {
+        "document_id": str(document["id"]),
+        "title": normalize_text(document.get("title")),
+        "status": status,
+        "can_start": document_status == "draft" and not running and extraction is not None,
+        "can_reindex": (
+            not running
+            and extraction is not None
+            and (document_status == "pending" or (document_status == "draft" and stale))
+        ),
+        "can_cancel": running,
+        "document_status": document_status,
+        "stale": stale,
+        "stale_components": stale_components,
+        "clean_text_stale": clean_text_stale,
+        "reason_code": reason_code,
+        "fresh": reason_code == "ready",
+        "continue_allowed": reason_code == "ready",
+        "document_updated_at": document.get("updated_at"),
+        "extraction_available": extraction is not None,
+        "passages_total": passages,
+        "chunker_version": (run or {}).get("chunker_version"),
+        "run": public,
+        "integrity": integrity,
+        "focus": ((run or {}).get("integrity") or {}).get("focus") if isinstance((run or {}).get("integrity"), dict) else None,
+        "ready": bool((public or {}).get("ready")),
+        "is_stub": bool((run or {}).get("is_stub")),
+        "max_passages": max_passages(),
+        "warnings": warnings + (
+            ["Development test vectors in use. Not suitable for real retrieval."]
+            if completed and (run or {}).get("is_stub")
+            else []
+        ),
+    }
+
+
+def _load_state(document_id: str) -> tuple[dict, dict | None, int]:
+    document = repository_admin.get_source_document(document_id)
+    if document is None:
+        raise IndexProblem(404, "not_found", "Document not found.")
+    state = runner.get_index_state(document_id)
+    if state is None:
+        raise IndexProblem(404, "not_found", "Document not found.")
+    return state["document"], state["run"], int(state["passages"])
+
+
+def _sse(event: str, data: dict) -> str:
+    payload = json.dumps(data, separators=(",", ":"))
+    return f"event: {event}\ndata: {payload}\n\n"
+
+
+def _keepalive() -> str:
+    return ": keepalive\nevent: keepalive\ndata: {}\n\n"
+
+
+def _state_signature(state: dict) -> tuple:
+    run = state.get("run") or {}
+    return (
+        str(state.get("status") or ""),
+        str(run.get("phase") or "") or None,
+        int(run.get("done") or 0),
+        int(run.get("total") or 0),
+        round(float(run.get("elapsed_seconds") or 0), 1),
+    )
+
+
+def _admin_key(admin: dict) -> str:
+    return str(admin.get("user_id") or admin.get("email") or "anonymous")
+
+
+@router.get("/documents/{document_id}/index")
+@router.get("/sources/{document_id}/index")
+@router.get("/review/{document_id}/index")
+def get_index(
+    document_id: str,
+    response: Response,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        document_id = _parse_uuid(document_id)
+        document, run, passages = _load_state(document_id)
+        return _state_response(document, run, passages)
+    except IndexProblem as problem:
+        raise _problem(problem)
+
+
+@router.get("/documents/{document_id}/index/integrity")
+@router.get("/sources/{document_id}/index/integrity")
+@router.get("/review/{document_id}/index/integrity")
+def get_index_integrity(
+    document_id: str,
+    response: Response,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        document_id = _parse_uuid(document_id)
+        document = repository_admin.get_source_document(document_id)
+        if document is None:
+            raise IndexProblem(404, "not_found", "Document not found.")
+        run = repository_admin.get_latest_index_run(document_id)
+        run_id = str((run or {}).get("id") or "") or None
+        checks = repository_admin.get_index_integrity_checks(document_id, run_id)
+        clean = repository_admin.get_document_clean_text(document_id) or {}
+        current_hash = str(clean.get("text_sha256") or "") or None
+        run_hash = str((run or {}).get("clean_text_sha256") or "") or None
+        integrity = (run or {}).get("integrity")
+        if not isinstance(integrity, dict):
+            integrity = {}
+        return {
+            "document_id": document_id,
+            "run_id": run_id,
+            "chunker_version": (run or {}).get("chunker_version"),
+            "clean_text_sha256": run_hash,
+            "current_clean_text_sha256": current_hash,
+            "clean_text_stale": bool(run_hash and current_hash and run_hash != current_hash),
+            "integrity": integrity,
+            "checks": checks,
+        }
+    except IndexProblem as problem:
+        raise _problem(problem)
+
+
+@router.get("/documents/{document_id}/chunks")
+@router.get("/sources/{document_id}/chunks")
+@router.get("/review/{document_id}/chunks")
+def get_index_chunks(
+    document_id: str,
+    response: Response,
+    q: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        document_id = _parse_uuid(document_id)
+        document = repository_admin.get_source_document(document_id)
+        if document is None:
+            raise IndexProblem(404, "not_found", "Document not found.")
+        if len(q.strip()) > 100:
+            raise IndexProblem(422, "invalid_query", "Search text must be 100 characters or fewer.")
+        if page < 1:
+            raise IndexProblem(422, "invalid_query", "Page must be 1 or greater.")
+        if page_size < 1 or page_size > 50:
+            raise IndexProblem(422, "invalid_query", "Page size must be between 1 and 50.")
+        chunks = repository_admin.get_document_chunks(document_id)
+        needle = q.strip().casefold()
+        if needle:
+            chunks = [
+                chunk
+                for chunk in chunks
+                if needle in normalize_text(chunk.get("content")).casefold()
+                or needle in normalize_text(chunk.get("section")).casefold()
+            ]
+        total = len(chunks)
+        total_pages = max(1, (total + page_size - 1) // page_size)
+        start = (page - 1) * page_size
+        items = []
+        for chunk in chunks[start:start + page_size]:
+            content = normalize_text(chunk.get("content"))
+            metadata = chunk.get("metadata") if isinstance(chunk.get("metadata"), dict) else {}
+            quality = chunk.get("quality") if isinstance(chunk.get("quality"), dict) else {}
+            items.append(
+                {
+                    "id": str(chunk.get("id") or ""),
+                    "position": int(chunk.get("position") or 0),
+                    "section": str(chunk.get("section") or "") or None,
+                    "page_number": int(chunk.get("page_number") or 1),
+                    "page_start": metadata.get("page_start"),
+                    "page_end": metadata.get("page_end"),
+                    "content": content,
+                    "char_count": int(chunk.get("char_count") or len(content)),
+                    "char_start": chunk.get("char_start"),
+                    "char_end": chunk.get("char_end"),
+                    "token_count": chunk.get("token_count"),
+                    "chunker_version": chunk.get("chunker_version"),
+                    "extraction_revision": chunk.get("extraction_revision"),
+                    "field_keys": list(chunk.get("field_keys") or []),
+                    "kind": quality.get("kind") or metadata.get("kind"),
+                    "labelled_fact": bool(quality.get("labelled_fact")),
+                    "block_ids": list(chunk.get("block_ids") or []),
+                    "has_embedding": bool(chunk.get("embedding")),
+                }
+            )
+        return {
+            "document_id": document_id,
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+        }
+    except IndexProblem as problem:
+        raise _problem(problem)
+
+
+async def _stream_events(document_id: str, request: Request):
+    began = time.monotonic()
+    last_keepalive = began
+    signature: tuple | None = None
+    while True:
+        if await request.is_disconnected():
+            break
+        if time.monotonic() - began >= STREAM_MAX_SECONDS:
+            yield _sse("end", {})
+            break
+        try:
+            document, run, passages = _load_state(document_id)
+            state = _state_response(document, run, passages)
+        except IndexProblem:
+            yield _sse("end", {})
+            break
+
+        current = _state_signature(state)
+        if signature is None or current != signature:
+            signature = current
+            yield _sse("progress", state)
+
+        if str(state.get("status") or "") in TERMINAL_STATUSES:
+            yield _sse("end", {})
+            break
+
+        now = time.monotonic()
+        if now - last_keepalive >= STREAM_KEEPALIVE_SECONDS:
+            yield _keepalive()
+            last_keepalive = now
+        await asyncio.sleep(STREAM_POLL_SECONDS)
+
+
+@router.get("/sources/{document_id}/index/stream")
+async def stream_index(
+    document_id: str,
+    request: Request,
+    admin: dict = Depends(require_admin),
+) -> StreamingResponse:
+    try:
+        document_id = _parse_uuid(document_id)
+    except IndexProblem as problem:
+        raise _problem(problem)
+    key = _admin_key(admin)
+    token = uuid.uuid4().hex
+    with _stream_lock:
+        if len(_active_streams[key]) >= MAX_STREAMS_PER_ADMIN:
+            raise admin_http_exception(
+                429, "too_many_streams", "Too many streams. Please try again later."
+            )
+        _active_streams[key].add(token)
+
+    async def events():
+        try:
+            async for chunk in _stream_events(document_id, request):
+                yield chunk
+        finally:
+            with _stream_lock:
+                _active_streams[key].discard(token)
+                if not _active_streams[key]:
+                    _active_streams.pop(key, None)
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+@router.post("/documents/{document_id}/index")
+@router.post("/sources/{document_id}/index")
+def start_index(
+    document_id: str,
+    request: Request,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    try:
+        enforce_admin_rate_limit(admin, "index")
+        document_id = _parse_uuid(document_id)
+        run = runner.start_index(document_id, admin)
+        write_audit(
+            admin,
+            "document_index_started",
+            "document",
+            document_id,
+            normalize_text((repository_admin.get_source_document(document_id) or {}).get("title")),
+            "Indexing started",
+            request,
+        )
+        document, latest, passages = _load_state(document_id)
+        return _state_response(document, latest or run, passages)
+    except IndexProblem as problem:
+        raise _problem(problem)
+    except EmbeddingProblem as problem:
+        raise admin_http_exception(409, problem.code, problem.message)
+
+
+@router.post("/review/{document_id}/reindex")
+@router.post("/review/{document_id}/index")
+def reindex_review(
+    document_id: str,
+    request: Request,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    try:
+        enforce_admin_rate_limit(admin, "index")
+        document_id = _parse_uuid(document_id)
+        run = runner.start_review_index(document_id, admin)
+        write_audit(
+            admin,
+            "document_index_started",
+            "document",
+            document_id,
+            normalize_text((repository_admin.get_source_document(document_id) or {}).get("title")),
+            "Indexing restarted from review",
+            request,
+        )
+        document, latest, passages = _load_state(document_id)
+        return _state_response(document, latest or run, passages)
+    except IndexProblem as problem:
+        raise _problem(problem)
+    except EmbeddingProblem as problem:
+        raise admin_http_exception(409, problem.code, problem.message)
+
+
+@router.post("/documents/{document_id}/index/cancel")
+@router.post("/sources/{document_id}/index/cancel")
+@router.post("/review/{document_id}/index/cancel")
+def cancel_index(
+    document_id: str,
+    request: Request,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    try:
+        document_id = _parse_uuid(document_id)
+        run = runner.cancel_index(document_id)
+        write_audit(
+            admin,
+            "document_index_cancelled",
+            "document",
+            document_id,
+            normalize_text((repository_admin.get_source_document(document_id) or {}).get("title")),
+            "Indexing cancelled",
+            request,
+        )
+        document, latest, passages = _load_state(document_id)
+        return _state_response(document, latest or run, passages)
+    except IndexProblem as problem:
+        raise _problem(problem)
+

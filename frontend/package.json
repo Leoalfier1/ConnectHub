@@ -8,7 +8,12 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
-    "test:source-preview": "node scripts/test-source-preview-helpers.mjs"
+    "test:source-preview": "node scripts/test-source-preview-helpers.mjs",
+    "test:admin-combobox": "node scripts/test-admin-combobox-helpers.mjs",
+    "test:reason-codes": "node scripts/test-reason-codes.mjs",
+    "test:upload-accept-list": "node scripts/test-upload-accept-list.mjs",
+    "test:admin-approval-flow": "node scripts/test-admin-approval-flow.mjs",
+    "test:conversation": "node scripts/test-conversation.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.2.8",

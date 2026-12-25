@@ -54,6 +54,7 @@ def dashboard(admin: dict = Depends(require_admin)) -> dict:
             "services_with_documents": stats.get("services_with_documents", 0),
             "pending": stats.get("pending", 0),
             "approved": stats.get("approved", 0),
+            "approved_not_published": stats.get("approved_not_published", 0),
             "recently_updated": stats.get("recently_updated", 0),
             "recent_days": 30,
         },

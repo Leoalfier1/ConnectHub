@@ -1,10 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ApiError, NetworkError, api } from '../api/client';
-import InfoNotice from '../components/InfoNotice';
+import { ApiError, api, classifyRequestError } from '../api/client';
 import QuestionCard from '../components/QuestionCard';
-import StepsRow from '../components/StepsRow';
-import SuggestedQuestions from '../components/SuggestedQuestions';
 import VoiceQuestionDialog from '../components/VoiceQuestionDialog';
 import { useVoiceQuestion } from '../hooks/useVoiceQuestion';
 import { useI18n } from '../i18n/I18nProvider';
@@ -16,6 +13,8 @@ import {
   saveClientRequestId,
   saveLastQuestion,
   savePendingQuestion,
+  saveThreadId,
+  saveThreadJobId,
   saveUnsupportedState,
 } from '../utils/storage';
 
@@ -132,19 +131,34 @@ export default function HomePage() {
         return;
       }
 
+      if (response.thread_id) {
+        saveThreadId(response.thread_id);
+        saveThreadJobId(response.job_id);
+      }
       const state: CheckingNavigationState = { question: trimmed, clientRequestId };
       savePendingQuestion(response.job_id, trimmed);
       navigate(`/checking/${response.job_id}`, { state });
     } catch (reason) {
-      if (reason instanceof NetworkError) {
+      const failure = await classifyRequestError(reason);
+      if (failure === 'offline') {
         navigate('/offline', {
           replace: true,
           state: {
             question: trimmed,
-            kind: 'server_unreachable',
+            kind: 'offline',
             clientRequestId,
           },
         });
+        return;
+      }
+      if (failure === 'server_unreachable') {
+        setError(t('errorServerUnreachable'));
+        setErrorCode('invalid_request');
+        return;
+      }
+      if (failure === 'server_error') {
+        setError(t('errorServerSide'));
+        setErrorCode('internal_error');
         return;
       }
       const resolved = resolveError(reason);
@@ -153,11 +167,6 @@ export default function HomePage() {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleSuggestion = (text: string) => {
-    handleQuestionChange(text);
-    textareaRef.current?.focus();
   };
 
   const handleVoiceQuestion = () => {
@@ -173,13 +182,12 @@ export default function HomePage() {
   const errorHelper = errorCode === 'empty_question' ? t('emptyQuestionMessage') : null;
 
   return (
-    <div className="space-y-12 md:space-y-16">
+    <div className="space-y-8 md:space-y-12">
       <section className="max-w-3xl">
         <p className="text-sm font-bold uppercase tracking-[0.18em] text-navy">{t('eyebrow')}</p>
         <h1 className="mt-4 text-4xl font-bold leading-tight tracking-tight text-navy md:text-5xl lg:text-[3.5rem]">
           {t('heroTitle')}
         </h1>
-        <p className="main-copy mt-5 text-lg text-muted md:text-xl">{t('heroSubtitle')}</p>
       </section>
 
       {notice && (
@@ -198,12 +206,6 @@ export default function HomePage() {
         textareaRef={textareaRef}
         onVoiceInput={voice.open}
       />
-
-      <SuggestedQuestions onSelect={handleSuggestion} />
-
-      <InfoNotice />
-
-      <StepsRow />
 
       {voice.isOpen && (
         <VoiceQuestionDialog

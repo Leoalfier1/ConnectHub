@@ -21,13 +21,18 @@ interface SourceStepProps {
 export default function SourceStep({ draft, onDraft }: SourceStepProps) {
   const navigate = useNavigate();
   const [lookups, setLookups] = useState<SourceLookups | null>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [validated, setValidated] = useState<SourceUrlValidation | null>(null);
   const [pendingUrl, setPendingUrl] = useState<SourceUrlValidation | null>(null);
   const [busy, setBusy] = useState(false);
   const [urlBusy, setUrlBusy] = useState(false);
   const [error, setError] = useState('');
   const [urlError, setUrlError] = useState('');
+
+  const maxMb = lookups?.limits.max_upload_mb ?? 20;
+  const maxPages = lookups?.limits.max_pdf_pages ?? 200;
+  const maxFiles = lookups?.limits.max_files_per_upload ?? 20;
+  const errorLimits = { maxMb, maxPages, maxFiles };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -46,8 +51,8 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
     if (validated) {
       return adminApi.registerSourceUrl(validated.final_url);
     }
-    if (file) {
-      return adminApi.uploadSourcePdf(file);
+    if (files.length > 0) {
+      return adminApi.uploadSources(files);
     }
     throw new Error(SOURCE.noSelection);
   };
@@ -57,7 +62,7 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
     setUrlError('');
     try {
       const response = await adminApi.validateSourceUrl(url);
-      if (file) {
+      if (files.length > 0) {
         setPendingUrl(response);
       } else {
         setValidated(response);
@@ -71,7 +76,7 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
 
   const confirmReplace = () => {
     if (pendingUrl) {
-      setFile(null);
+      setFiles([]);
       setValidated(pendingUrl);
       setPendingUrl(null);
       setUrlError('');
@@ -83,7 +88,7 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
       navigate(`/admin/upload/${draft.id}/extraction`);
       return;
     }
-    if (!file && !validated) {
+    if (files.length === 0 && !validated) {
       setError(SOURCE.noSelection);
       return;
     }
@@ -95,7 +100,7 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
       await adminApi.advanceSource(created.id, 1);
       navigate(`/admin/upload/${created.id}/extraction`);
     } catch (caught) {
-      setError(sourceErrorMessage(caught, SOURCE.uploadError));
+      setError(sourceErrorMessage(caught, SOURCE.uploadError, errorLimits));
     } finally {
       setBusy(false);
     }
@@ -107,7 +112,7 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
       navigate('/admin/documents');
       return;
     }
-    if (!file && !validated) {
+    if (files.length === 0 && !validated) {
       return;
     }
     setBusy(true);
@@ -118,23 +123,22 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
       setDraftSavedFlash();
       navigate('/admin/documents');
     } catch (caught) {
-      setError(sourceErrorMessage(caught, SOURCE.uploadError));
+      setError(sourceErrorMessage(caught, SOURCE.uploadError, errorLimits));
     } finally {
       setBusy(false);
     }
   };
 
-  const selectFile = (next: File) => {
-    setFile(next);
+  const selectFiles = (next: File[]) => {
+    setFiles(next);
     setValidated(null);
     setPendingUrl(null);
     setError('');
   };
 
-  const maxMb = lookups?.limits.max_upload_mb ?? 20;
-  const maxPages = lookups?.limits.max_pdf_pages ?? 200;
-  const selectedName = file?.name ?? draft?.original_filename ?? draft?.title ?? '';
-  const canSave = Boolean(draft || file || validated);
+  const firstFileName = files[0]?.name ?? draft?.original_filename ?? draft?.title ?? '';
+  const selectedName = files.length > 1 ? formatTemplate(SOURCE.imageCount, { count: files.length }) : firstFileName;
+  const canSave = Boolean(draft || files.length > 0 || validated);
 
   return (
     <div>
@@ -162,7 +166,7 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
             {formatTemplate(SOURCE.pdfSelected, { name: selectedName })}
           </p>
           <p className="mt-2 text-sm">
-            {draft.source_kind === 'pdf' ? SOURCE.pdfHelp : SOURCE.urlHelp}
+            {draft.source_kind === 'webpage' ? SOURCE.urlHelp : SOURCE.pdfHelp}
           </p>
         </div>
       ) : (
@@ -171,16 +175,30 @@ export default function SourceStep({ draft, onDraft }: SourceStepProps) {
             <h2 className="text-lg font-bold text-navy">{SOURCE.pdfTitle}</h2>
             <p className="main-copy mt-1 text-sm">{SOURCE.pdfHelp}</p>
             <div className="mt-4">
-              <FileDropZone onFile={selectFile} disabled={busy || Boolean(validated)} maxMb={maxMb} maxPages={maxPages} />
+              <FileDropZone
+                onFiles={selectFiles}
+                disabled={busy || Boolean(validated)}
+                maxMb={maxMb}
+                maxPages={maxPages}
+                maxFiles={maxFiles}
+                extensions={lookups?.extensions}
+              />
             </div>
-            {file && (
-              <div className="mt-4 flex items-center justify-between gap-3 rounded-lg bg-[#F1F5FA] p-3">
-                <p className="truncate text-sm font-semibold text-navy">
-                  {formatTemplate(SOURCE.pdfSelected, { name: file.name })}
-                </p>
-                <button type="button" className="text-sm font-semibold text-navy underline" onClick={() => setFile(null)}>
-                  {SOURCE.removeFile}
-                </button>
+            {files.length > 0 && (
+              <div className="mt-4 rounded-lg bg-[#F1F5FA] p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="truncate text-sm font-semibold text-navy">{selectedName}</p>
+                  <button type="button" className="text-sm font-semibold text-navy underline" onClick={() => setFiles([])}>
+                    {SOURCE.removeAll}
+                  </button>
+                </div>
+                {files.length > 1 && (
+                  <ul className="mt-2 max-h-32 overflow-y-auto list-disc space-y-1 pl-5 text-xs text-slate-600">
+                    {files.map((selected) => (
+                      <li key={`${selected.name}-${selected.size}`} className="truncate">{selected.name}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             )}
             <p className="notice-pill notice-pill--amber mt-4 inline-block px-3 py-1 text-xs font-bold">

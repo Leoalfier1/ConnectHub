@@ -3,11 +3,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # 1. Embedding test
-from sentence_transformers import SentenceTransformer
-model = SentenceTransformer("BAAI/bge-m3")
-emb = model.encode(["Unsa ang requirements sa business permit?"],
-                   normalize_embeddings=True)
-print("Embedding shape:", emb.shape)   # expect (1, 1024)
+from app.admin.indexing.embedder import embed_texts
+emb = embed_texts(["Unsa ang requirements sa business permit?"])
+print("Embedding shape:", len(emb), len(emb[0]))   # expect (1, 1024)
 
 # 2. Gemini test
 from google import genai

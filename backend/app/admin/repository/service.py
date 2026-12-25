@@ -3,8 +3,8 @@ import os
 
 from app.admin import repository_admin
 from app.admin.repository.formatting import publication_summary
-from app.admin.repository.plan import build_plan
-from app.admin.review.fingerprint import document_fingerprint
+from app.admin.repository.plan import BLOCKER_MESSAGES, build_plan
+from app.admin.review.fingerprint import evaluate_index_freshness
 from app.admin.sources.config import app_now
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,11 @@ def _rpc_error(exc: Exception) -> PublishRefused:
     )
 
 
-def build_repository_plan() -> dict:
+def build_repository_plan(
+    extra_document: dict | None = None,
+    extra_chunks: list[dict] | None = None,
+    extra_run: dict | None = None,
+) -> dict:
     live_row = repository_admin.get_live_repository_version()
     counts = repository_admin.get_repository_counts(_today())
     live_for_plan = None
@@ -64,12 +68,21 @@ def build_repository_plan() -> dict:
         live_for_plan["passages"] = counts["passages"]
         live_for_plan["sources"] = counts["sources"]
     candidates, published = repository_admin.get_repository_plan_documents()
+    candidates = [dict(document) for document in candidates]
+    extra_id = str((extra_document or {}).get("id") or "")
+    if extra_document is not None and extra_id:
+        candidates.append(dict(extra_document))
     all_document_ids = [
         str(document.get("id") or "") for document in candidates + published
     ]
     candidate_ids = [str(document.get("id") or "") for document in candidates]
     chunks, missing_vectors = repository_admin.get_repository_chunks(all_document_ids)
     runs = repository_admin.get_repository_index_runs(candidate_ids)
+    if extra_document is not None and extra_id:
+        extra_passages = [dict(chunk) for chunk in (extra_chunks or [])]
+        chunks[extra_id] = extra_passages
+        if extra_run is not None:
+            runs[extra_id] = dict(extra_run)
     passage_counts: dict[str, int] = {}
     for document in candidates + published:
         document_id = str(document.get("id") or "")
@@ -79,9 +92,22 @@ def build_repository_plan() -> dict:
         document_chunks = chunks.get(document_id, [])
         document["passages"] = passage_counts[document_id]
         document["has_unembedded_chunks"] = document_id in missing_vectors
-        document["current_fingerprint"] = document_fingerprint(document, document_chunks)
-        document["latest_index_run"] = runs.get(document_id)
-    app_env = os.environ.get("APP_ENV", "development")
+        extraction = repository_admin.get_source_extraction(document_id)
+        clean = repository_admin.get_document_clean_text(document_id) or {}
+        document["clean_text_sha256"] = str(clean.get("text_sha256") or "") or document.get("clean_text_sha256")
+        index_run = runs.get(document_id)
+        canonical = dict(repository_admin.get_source_document(document_id) or document)
+        freshness = evaluate_index_freshness(
+            canonical,
+            document_chunks,
+            extraction=extraction,
+            index_run=index_run,
+            clean_text_sha256=document.get("clean_text_sha256"),
+        )
+        document["current_fingerprint"] = freshness["fingerprint"]
+        document["stale_components"] = freshness["stale_components"]
+        document["latest_index_run"] = index_run
+    app_env = os.environ.get("APP_ENV", "production")
     return build_plan(
         live_for_plan,
         candidates,
@@ -90,6 +116,21 @@ def build_repository_plan() -> dict:
         _today(),
         app_env,
     )
+
+
+def approval_blockers(document: dict, chunks: list[dict], index_run: dict | None) -> list[dict]:
+    document_id = str(document.get("id") or "")
+    canonical = repository_admin.get_source_document(document_id) or document
+    plan = build_repository_plan(
+        extra_document=canonical,
+        extra_chunks=chunks,
+        extra_run=index_run,
+    )
+    document_id = str(document.get("id") or "")
+    for item in plan["items"]:
+        if item["id"] == document_id:
+            return list(item["blockers"])
+    return []
 
 
 def get_overview() -> dict:
@@ -168,12 +209,31 @@ def get_version(version_id: str) -> dict | None:
 
 
 def publish_repository(plan_token: str, request_id: str, admin: dict) -> dict:
+    existing = repository_admin.get_repository_version_by_request_id(str(request_id))
+    if existing is not None:
+        return {
+            "version": existing,
+            "already_applied": True,
+            "publication": {
+                "version_id": existing["id"],
+                "label": existing.get("label"),
+                "published_at": existing.get("published_at"),
+                "new_passages": existing.get("new_passages"),
+                "retired_passages": existing.get("retired_passages"),
+                "sources": existing.get("sources"),
+                "items": existing.get("items") or [],
+            },
+        }
     plan = build_repository_plan()
     if plan["plan_token"] != plan_token:
         raise PublishRefused(
             409, "plan_changed", "The list of updates changed. Review the new summary and confirm again."
         )
     if plan["ready_count"] == 0:
+        blocked = [item for item in plan["items"] if item["blockers"]]
+        if blocked:
+            blocker = blocked[0]["blockers"][0]
+            raise PublishRefused(409, str(blocker["code"]), str(blocker["message"]))
         raise PublishRefused(409, "nothing_to_publish", "There are no approved updates to publish.")
     ready_items = [item for item in plan["items"] if item["ready"]]
     live_row = repository_admin.get_live_repository_version()

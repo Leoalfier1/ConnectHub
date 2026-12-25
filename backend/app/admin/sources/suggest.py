@@ -75,19 +75,9 @@ def _dates(text: str) -> list[str]:
     return found
 
 
-def _match_service(text: str, services: list[dict], preferred: str | None = None) -> dict | None:
-    candidates = services
-    if preferred:
-        preferred_match = [
-            service for service in services
-            if preferred.casefold() in " ".join(
-                [str(service.get("name") or ""), str(service.get("short_name") or "")]
-            ).casefold()
-        ]
-        if preferred_match:
-            candidates = preferred_match
+def _match_service(text: str, services: list[dict]) -> dict | None:
     folded = text.casefold()
-    for service in candidates:
+    for service in services:
         name = str(service.get("name") or "").casefold()
         short = str(service.get("short_name") or "").casefold()
         if name and name in folded:
@@ -97,12 +87,8 @@ def _match_service(text: str, services: list[dict], preferred: str | None = None
     return None
 
 
-def _match_office(text: str, offices: list[dict], preferred: str | None = None) -> dict | None:
+def _match_office(text: str, offices: list[dict]) -> dict | None:
     folded = text.casefold()
-    if preferred:
-        for office in offices:
-            if str(office.get("code") or "").casefold() == preferred.casefold():
-                return office
     for office in offices:
         name = str(office.get("name") or "").casefold()
         code = str(office.get("code") or "").casefold()
@@ -115,15 +101,36 @@ def _match_office(text: str, offices: list[dict], preferred: str | None = None) 
 
 def _category(text: str, doc_type: str) -> str:
     folded = text.casefold()
+    if "applicant guide" in folded or "how to apply" in folded:
+        return "applicant_guide"
+    if "application form" in folded and "form" in folded:
+        return "form"
     if "fee" in folded:
         return "fee_schedule"
-    if "form" in folded and "application form" in folded:
-        return "form"
-    if "requirement" in folded or "how to apply" in folded:
+    if "requirement" in folded:
         return "applicant_guide"
     if doc_type == "webpage":
         return "service_page"
     return "other"
+
+
+def _table_value(blocks: list[dict], label: str) -> str | None:
+    for block in blocks:
+        if block.get("type") != "table":
+            continue
+        for row in block.get("rows") or []:
+            cells = [str(cell).strip() for cell in row]
+            for index, cell in enumerate(cells[:-1]):
+                if label in cell.casefold() and cells[index + 1]:
+                    return cells[index + 1][:200]
+    return None
+
+
+def _conditions(text: str) -> str | None:
+    match = re.split(r"\bconditions?\s*[:\-]?\s*", text, maxsplit=1, flags=re.I)
+    if len(match) == 2 and match[1].strip(" :;-"):
+        return match[1].strip(" :;-")[:1000]
+    return None
 
 
 def _requirements(blocks: list[dict]) -> list[str]:
@@ -134,6 +141,8 @@ def _requirements(blocks: list[dict]) -> list[str]:
             continue
         text = str(block.get("text") or "").strip(" ;")
         if not text or len(text) > 200:
+            continue
+        if block.get("type") == "paragraph" and "requirement" not in text.casefold():
             continue
         key = text.casefold()
         if key in seen:
@@ -149,7 +158,6 @@ def suggest_metadata(
     blocks: list[dict],
     lookups: dict,
     doc_type: str,
-    is_sample: bool,
     source_url: str = "",
 ) -> dict:
     text = _text(blocks)
@@ -157,53 +165,39 @@ def suggest_metadata(
     services = list(lookups.get("services") or [])
     offices = list(lookups.get("offices") or [])
 
-    service = _match_service(
-        text, services, "Business Permit" if is_sample else None
-    )
+    service = _match_service(text, services)
     if service and service.get("id"):
         values["service_id"] = str(service["id"])
 
-    office = _match_office(text, offices, "L&P" if is_sample else None)
+    office = _match_office(text, offices)
     if office and office.get("code"):
         values["office_code"] = str(office["code"])
 
-    if is_sample:
-        values["doc_category"] = "applicant_guide"
-        values["document_date"] = "2026-11-17"
-        values["valid_from"] = "2026-11-17"
-        values["valid_until"] = "2026-12-31"
-        values["fees"] = "₱500 — example only"
-        values["processing_time"] = "3 working days after complete submission"
-        values["source_url"] = "https://dapitancity.gov.ph/electronic-business-one-stop-shop-e-boss/"
-        values["requirements"] = [
-            "completed application form",
-            "business registration",
-            "barangay clearance",
-            "valid identification",
-        ]
-        values["conditions"] = "new sole proprietorship only; renewal requirements differ."
-    else:
-        values["doc_category"] = _category(text, doc_type)
-        dates = _dates(text)
-        if dates:
-            values["document_date"] = dates[0]
-            values["valid_from"] = dates[0]
-            values["valid_until"] = dates[-1]
-        fee = FEE_PATTERN.search(text)
-        if fee:
-            values["fees"] = fee.group(1).replace(" ", "")
-        processing = PROCESSING_PATTERN.search(text)
-        if processing:
-            values["processing_time"] = _clean_phrase(processing.group(1))
-        if not source_url:
-            url_match = URL_PATTERN.search(text)
-            if url_match:
-                values["source_url"] = url_match.group(0).rstrip(".,;)")
-        requirements = _requirements(blocks)
-        if requirements:
-            values["requirements"] = requirements
-        if "condition" in text.casefold():
-            values["conditions"] = text.casefold().split("condition", 1)[1].strip(" :;-")[:1000]
+    values["doc_category"] = _category(text, doc_type)
+    dates = _dates(text)
+    if dates:
+        values["document_date"] = dates[0]
+        values["valid_from"] = dates[0]
+        values["valid_until"] = dates[-1]
+    fee = _table_value(blocks, "fee") or FEE_PATTERN.search(text)
+    if fee:
+        values["fees"] = fee if isinstance(fee, str) else fee.group(1).replace(" ", "")
+    processing = _table_value(blocks, "processing time")
+    if not processing:
+        match = PROCESSING_PATTERN.search(text)
+        processing = _clean_phrase(match.group(1)) if match else None
+    if processing:
+        values["processing_time"] = processing
+    if not source_url:
+        url_match = URL_PATTERN.search(text)
+        if url_match:
+            values["source_url"] = url_match.group(0).rstrip(".,;)")
+    requirements = _requirements(blocks)
+    if requirements:
+        values["requirements"] = requirements
+    conditions = _conditions(text)
+    if conditions:
+        values["conditions"] = conditions
 
     return {"values": values, "suggested_keys": sorted(values.keys())}
 

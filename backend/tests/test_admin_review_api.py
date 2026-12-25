@@ -184,6 +184,32 @@ def test_review_detail_and_passages(client, monkeypatch):
     monkeypatch.setattr(repository_admin, "get_admin_document_fields", lambda document_id: [])
     monkeypatch.setattr(repository_admin, "get_document_reviews", lambda document_id: [])
     monkeypatch.setattr(repository_admin, "get_service_record", lambda service_id: {"name": "Business Permit"})
+    monkeypatch.setattr(
+        repository_admin,
+        "get_source_extraction",
+        lambda document_id: {
+            "revision": 3,
+            "edited": True,
+            "confirmed_by": PROFILE["user_id"],
+            "confirmed_at": "2026-11-18T10:00:00+00:00",
+            "quality": {"confirmed_by_name": "Ana Reyes"},
+            "quality_score": 88,
+            "issues": [],
+            "extractor_version": "schema-v2-quality-v1",
+        },
+    )
+    monkeypatch.setattr(
+        repository_admin,
+        "list_extraction_revisions",
+        lambda document_id: [{"revision": 3, "changed_by_name": "Ben Cruz"}],
+    )
+    monkeypatch.setattr(
+        review_router.repository_service,
+        "approval_blockers",
+        lambda document, chunks, index_run: [
+            {"code": "conflict_in_batch", "message": "Another source is waiting."}
+        ],
+    )
 
     login(client)
     detail = client.get(f"/api/admin/review/{DOC_ID}")
@@ -192,7 +218,12 @@ def test_review_detail_and_passages(client, monkeypatch):
     assert payload["document"]["id"] == DOC_ID
     assert len(payload["fields"]) == 5
     assert payload["passages_total"] == 2
+    assert payload["approval_blockers"][0]["code"] == "conflict_in_batch"
+    assert payload["approval_blockers"][0]["message"] == "Another source is waiting."
     assert payload["self_approval"]["same_actor"] is False
+    assert payload["document"]["extraction"]["revision"] == 3
+    assert payload["document"]["extraction"]["edited_by"] == "Ben Cruz"
+    assert payload["document"]["extraction"]["confirmed_by_name"] == "Ana Reyes"
 
     passages = client.get(f"/api/admin/review/{DOC_ID}/passages", params={"q": "government"})
     assert passages.status_code == 200

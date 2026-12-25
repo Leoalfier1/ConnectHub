@@ -1,0 +1,145 @@
+        if replace_id:
+            try:
+                normalized["replaces_document_id"] = str(UUID(replace_id))
+                fields["replaces_document_id"] = normalized["replaces_document_id"]
+            except ValueError:
+                errors["replaces_document_id"] = "Choose a valid version to replace."
+
+    return errors, normalized, fields
+
+
+@router.patch("/{document_id}/metadata")
+def save_metadata(
+    document_id: str,
+    payload: MetadataRequest,
+    request: Request,
+    admin: dict = Depends(require_admin),
+) -> dict:
+    try:
+        document = _require_draft(document_id)
+        incoming = payload.expected_updated_at.astimezone(timezone.utc)
+        current = _parse_datetime(document.get("updated_at"))
+        if current is not None and current != incoming:
+            raise SourceProblem(409, "stale_document", "This draft changed elsewhere. Reload and try again.")
+
+        lookups = repository_admin.get_source_lookups()
+        values = {key: payload.values[key] for key in METADATA_KEYS if key in payload.values}
+        absent_fields = source_metadata.normalise_absent(payload.confirm_absent)
+        errors: dict[str, str] = {}
+        for field in sorted(absent_fields):
+            if field not in FIELD_TO_METADATA:
+                errors["confirm_absent"] = "Unknown field marked as not in the document."
+                break
+        absent_legacy = {FIELD_TO_METADATA[field] for field in absent_fields if field in FIELD_TO_METADATA}
+        if "service" in absent_fields:
+            absent_legacy.add("service_name_text")
+        if "issuing_office" in absent_fields:
+            absent_legacy.add("office_name_text")
+        validation_errors, normalized, fields = _validate_metadata(
+            values,
+            lookups,
+            document,
+            payload.mode,
+            absent_legacy,
+        )
+        errors.update(validation_errors)
+        if errors:
+            raise SourceProblem(422, "validation_failed", "Please correct the highlighted fields.", errors)
+
+        for legacy in absent_legacy:
+            normalized.pop(legacy, None)
+
+        field_status = dict(document.get("field_status") or {})
+        for raw_key, raw_value in (payload.confirm_absent or {}).items():
+            field = source_metadata.normalise_absent({raw_key: raw_value})
+            for name in field:
+                if name not in FIELD_TO_METADATA:
+                    continue
+                if raw_value:
+                    field_status[name] = "admin_confirmed_absent"
+                elif field_status.get(name) == "admin_confirmed_absent":
+                    field_status.pop(name, None)
+        legacy_aliases = {
+            "service_name_text": "service",
+            "office_name_text": "issuing_office",
+        }
+        for legacy, value in normalized.items():
+            field = legacy_aliases.get(legacy) or METADATA_TO_FIELD.get(legacy)
+            if field and field not in absent_fields and not is_placeholder(value):
+                field_status[field] = "admin_set"
+
+        service_created = False
+        office_created = False
+        if payload.mode == "continue":
+            resolved_service, service_created, lookups = _resolve_service(
+                values,
+                lookups,
+                admin,
+                request,
+                payload.confirm_new_service,
+            )
+            resolved_office, office_created, lookups = _resolve_office(
+                values,
+                lookups,
+                admin,
+                request,
+                payload.confirm_new_office,
+            )
+            if resolved_service:
+                fields["service_id"] = resolved_service
+            if resolved_office:
+                fields["office_code"] = resolved_office
+                fields["office"] = next(
+                    (
+                        str(row.get("name") or "")
+                        for row in lookups.get("offices") or []
+                        if str(row.get("code") or "") == resolved_office
+                    ),
+                    "",
+                )
+
+        merged = dict(document.get("service_fields") or {})
+        merged.update(normalized)
+        for legacy in absent_legacy:
+            merged.pop(legacy, None)
+        fields["service_fields"] = merged
+        fields["field_status"] = field_status
+        if payload.mode == "continue":
+            fields["wizard_step"] = max(int(document.get("wizard_step") or 1), 4)
+
+        updated = repository_admin.update_source_document(str(document["id"]), fields)
+        if updated is None:
+            raise SourceProblem(409, "stale_document", "This draft changed elsewhere. Reload and try again.")
+
+        warnings: list[dict] = []
+        if merged.get("valid_until"):
+            try:
+                if date.fromisoformat(str(merged["valid_until"])) < app_now().date():
+                    warnings.append(
+                        {
+                            "code": "validity_ended",
+                            "message": "This document's validity has already ended.",
+                        }
+                    )
+            except ValueError:
+                pass
+
+        action = "source_metadata_saved" if payload.mode == "continue" else "source_draft_saved"
+        summary = "Metadata saved" if payload.mode == "continue" else "Draft saved"
+        write_audit(
+            admin,
+            action,
+            "document",
+            str(document["id"]),
+            _clean(document.get("title")),
+            summary,
+            request,
+        )
+        extraction = repository_admin.get_source_extraction(str(document["id"]))
+        response = _metadata_response(updated, extraction, merged)
+        response["warnings"] = warnings
+        response["service_created"] = service_created
+        response["office_created"] = office_created
+        return response
+    except SourceProblem as problem:
+        raise _problem_exception(problem)

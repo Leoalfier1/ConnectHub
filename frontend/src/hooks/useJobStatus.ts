@@ -1,12 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, NetworkError, api } from '../api/client';
+import { ApiError, api, classifyRequestError } from '../api/client';
 import type { JobStatus } from '../types';
 
 const POLL_INTERVAL_MS = 700;
 const RETRY_DELAY_MS = 700;
 const MAX_FAILURES = 5;
 
-export type JobStatusError = 'not_found' | 'failed' | 'retries' | 'network' | null;
+export type JobStatusError =
+  | 'not_found'
+  | 'failed'
+  | 'retries'
+  | 'network'
+  | 'server_unreachable'
+  | 'server_error'
+  | null;
 
 export type JobStatusAnnouncement =
   | { type: 'step'; step: number }
@@ -110,22 +117,30 @@ export function useJobStatus(jobId: string): UseJobStatusResult {
           return;
         }
 
-        if (reason instanceof NetworkError) {
-          failures += 1;
-          if (failures >= MAX_FAILURES) {
-            setError('network');
-            setIsReconnecting(false);
-            stop();
-            return;
-          }
-          setIsReconnecting(true);
-          schedule(RETRY_DELAY_MS);
+        if (reason instanceof ApiError) {
+          const failure = await classifyRequestError(reason);
+          setError(failure === 'server_error' ? 'server_error' : 'retries');
+          setIsReconnecting(false);
+          stop();
           return;
         }
 
-        setError('retries');
-        setIsReconnecting(false);
-        stop();
+        failures += 1;
+        if (failures >= MAX_FAILURES) {
+          const failure = await classifyRequestError(reason);
+          setError(
+            failure === 'server_unreachable'
+              ? 'server_unreachable'
+              : failure === 'server_error'
+                ? 'server_error'
+                : 'network',
+          );
+          setIsReconnecting(false);
+          stop();
+          return;
+        }
+        setIsReconnecting(true);
+        schedule(RETRY_DELAY_MS);
       }
     };
 

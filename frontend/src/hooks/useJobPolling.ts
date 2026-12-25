@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, api } from '../api/client';
 import type { JobStatus } from '../types';
+import { saveThreadId, saveThreadJobId } from '../utils/storage';
 
 const POLL_INTERVAL_MS = 800;
 const LONG_RUNNING_MS = 60_000;
@@ -70,9 +71,16 @@ export function useJobPolling(queryId: string): UseJobPollingResult {
         if (result.status === 'completed') {
           setAnnouncement({ type: 'completion' });
           completionTimerRef.current = window.setTimeout(() => {
-            if (active) {
-              navigate(`/answer/${queryId}`, { replace: true });
+            if (!active) {
+              return;
             }
+            if (result.thread_id) {
+              saveThreadId(result.thread_id);
+              saveThreadJobId(queryId);
+              navigate(`/chat/${encodeURIComponent(result.thread_id)}`, { replace: true });
+              return;
+            }
+            navigate(`/answer/${queryId}`, { replace: true });
           }, COMPLETION_DELAY_MS);
           return;
         }

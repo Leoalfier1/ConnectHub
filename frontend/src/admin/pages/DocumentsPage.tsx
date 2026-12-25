@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { adminApi, AdminApiError } from '../api';
+import { officeComboboxOptions, serviceComboboxOptions } from '../combobox';
+import Combobox from '../components/Combobox';
 import Dialog from '../components/Dialog';
 import FilterMenu from '../components/FilterMenu';
 import FlashNotice from '../components/FlashNotice';
@@ -22,7 +24,9 @@ const S = adminStrings.documentsPage;
 interface FormState {
   title: string;
   service_id: string;
+  service_text: string;
   office_code: string;
+  office_text: string;
   effective_date: string;
   validity_until: string;
   source_url: string;
@@ -33,7 +37,9 @@ function emptyForm(): FormState {
   return {
     title: '',
     service_id: '',
+    service_text: '',
     office_code: '',
+    office_text: '',
     effective_date: '',
     validity_until: '',
     source_url: '',
@@ -65,8 +71,23 @@ function paginationWindow(current: number, total: number): (number | '…')[] {
   return pages;
 }
 
-function capitalizeStatus(status: string): string {
-  return status.charAt(0).toUpperCase() + status.slice(1);
+function availabilityLabel(detail: AdminDocumentDetail): string {
+  if (detail.status === 'archived') {
+    return S.availabilityArchived;
+  }
+  if (detail.status === 'pending') {
+    return S.availabilityWaitingReview;
+  }
+  if (detail.status === 'draft') {
+    return S.availabilityDraft;
+  }
+  if (detail.publication?.published_at && detail.publication.version_label) {
+    return formatTemplate(S.availabilityLive, {
+      version: detail.publication.version_label,
+      date: formatAdminDate(detail.publication.published_at),
+    });
+  }
+  return S.availabilityWaitingPublication;
 }
 
 export default function DocumentsPage() {
@@ -74,7 +95,6 @@ export default function DocumentsPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const q = params.get('q') ?? '';
-  const status = params.get('status') ?? '';
   const service = params.get('service') ?? '';
   const office = params.get('office') ?? '';
   const page = Math.max(1, Number(params.get('page') ?? '1') || 1);
@@ -104,6 +124,7 @@ export default function DocumentsPage() {
   const updateParams = useCallback(
     (updates: Record<string, string | number | null>) => {
       const next = new URLSearchParams(params);
+      next.delete('status');
       Object.entries(updates).forEach(([key, value]) => {
         if (value === null || value === '') {
           next.delete(key);
@@ -128,6 +149,15 @@ export default function DocumentsPage() {
   }, [q]);
 
   useEffect(() => {
+    if (!params.has('status')) {
+      return;
+    }
+    const next = new URLSearchParams(params);
+    next.delete('status');
+    navigate({ pathname: '/admin/documents', search: next.toString() }, { replace: true });
+  }, [navigate, params]);
+
+  useEffect(() => {
     if (searchInput.trim() === q) {
       return;
     }
@@ -145,7 +175,7 @@ export default function DocumentsPage() {
       setError(false);
       try {
         const response = await adminApi.documents(
-          { q, status, service, office, page, page_size: PAGE_SIZE },
+          { q, service, office, page, page_size: PAGE_SIZE },
           signal,
         );
         setData(response);
@@ -160,7 +190,7 @@ export default function DocumentsPage() {
         }
       }
     },
-    [office, page, q, service, status],
+    [office, page, q, service],
   );
 
   useEffect(() => {
@@ -210,7 +240,9 @@ export default function DocumentsPage() {
     setForm({
       title: detail.title,
       service_id: detail.service.id,
+      service_text: detail.service.name,
       office_code: detail.office.code,
+      office_text: [detail.office.code, detail.office.name].filter(Boolean).join(' · '),
       effective_date: detail.effective_date ?? '',
       validity_until: detail.validity_until ?? '',
       source_url: detail.source_url,
@@ -341,7 +373,7 @@ export default function DocumentsPage() {
     }
   };
 
-  const handleFilterChange = (key: 'status' | 'service' | 'office', value: string) => {
+  const handleFilterChange = (key: 'service' | 'office', value: string) => {
     updateParams({ [key]: value, page: 1 });
   };
 
@@ -353,10 +385,6 @@ export default function DocumentsPage() {
     };
   }, [data, page]);
 
-  const statusOptions = [
-    { value: '', label: S.all },
-    ...(lookups?.statuses ?? []).map((item) => ({ value: item, label: capitalizeStatus(item) })),
-  ];
   const serviceOptions = [
     { value: '', label: S.all },
     ...(lookups?.services ?? []).map((item) => ({ value: item.id, label: item.short_name })),
@@ -366,9 +394,6 @@ export default function DocumentsPage() {
     ...(lookups?.offices ?? []).map((item) => ({ value: item.code, label: `${item.code} · ${item.name}` })),
   ];
 
-  const currentStatusLabel = status
-    ? formatTemplate(S.statusPrefix, { value: capitalizeStatus(status) })
-    : S.statusAll;
   const currentServiceLabel = service
     ? formatTemplate(S.servicePrefix, {
         value: lookups?.services.find((item) => item.id === service)?.short_name ?? service,
@@ -431,7 +456,6 @@ export default function DocumentsPage() {
       </div>
 
       <div className="mt-4 flex flex-wrap gap-3">
-        <FilterMenu id="filter-status" label={currentStatusLabel} value={status} options={statusOptions} onChange={(value) => handleFilterChange('status', value)} />
         <FilterMenu id="filter-service" label={currentServiceLabel} value={service} options={serviceOptions} onChange={(value) => handleFilterChange('service', value)} />
         <FilterMenu id="filter-office" label={currentOfficeLabel} value={office} options={officeOptions} onChange={(value) => handleFilterChange('office', value)} />
       </div>
@@ -452,7 +476,6 @@ export default function DocumentsPage() {
                 <th scope="col" className="px-4 py-3">{S.service}</th>
                 <th scope="col" className="px-4 py-3">{S.office}</th>
                 <th scope="col" className="px-4 py-3">{S.source}</th>
-                <th scope="col" className="px-4 py-3">{S.status}</th>
                 <th scope="col" className="px-4 py-3">{S.updated}</th>
                 <th scope="col" className="px-4 py-3">{S.actions}</th>
               </tr>
@@ -466,7 +489,6 @@ export default function DocumentsPage() {
                     <td className="admin-cell-wrap px-4 py-4 text-sm">{item.service.short_name || S.notAvailable}</td>
                     <td className="admin-nowrap px-4 py-4 text-sm">{item.office.code || S.notAvailable}</td>
                     <td className="admin-nowrap px-4 py-4 text-sm">{item.source_type === 'city_site' ? S.citySite : S.upload}</td>
-                    <td className="admin-nowrap px-4 py-4 text-sm">{capitalizeStatus(item.status)}</td>
                     <td className="admin-nowrap px-4 py-4 text-sm">{formatAdminDate(item.updated_at)}</td>
                     <td className="admin-action-cell admin-nowrap px-4 py-4 text-sm">
                       <button type="button" className="underline" aria-label={formatTemplate(S.viewAria, { title: item.title })} onClick={() => void openDialog(item, 'view')}>
@@ -506,7 +528,7 @@ export default function DocumentsPage() {
                 ))
               ) : (
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center">
+                  <td colSpan={7} className="px-4 py-10 text-center">
                     <p className="main-copy text-sm">{S.empty}</p>
                     <button
                       type="button"
@@ -644,6 +666,14 @@ export default function DocumentsPage() {
                 setForm((current) => ({ ...current, [key]: value }));
                 setFormErrors((current) => ({ ...current, [key]: '', server: '' }));
               }}
+              onPairChange={(valueKey, textKey, value, text, selected) => {
+                setForm((current) => ({
+                  ...current,
+                  [valueKey]: selected ? value : '',
+                  [textKey]: text,
+                }));
+                setFormErrors((current) => ({ ...current, [valueKey]: '', server: '' }));
+              }}
               onReload={() => void reloadDetail()}
             />
           )}
@@ -682,7 +712,7 @@ function ViewDocument({ detail }: { detail: AdminDocumentDetail }) {
     [S.serviceLabel, detail.service.name || S.notAvailable],
     [S.officeLabel, detail.office.name || S.notAvailable],
     [S.sourceTypeLabel, detail.source_type === 'city_site' ? S.citySite : S.upload],
-    [S.statusLabel, capitalizeStatus(detail.status)],
+    [S.availabilityLabel, availabilityLabel(detail)],
     [S.effectiveDate, detail.effective_date ?? S.notAvailable],
     [S.validUntil, detail.validity_until ?? S.notAvailable],
     [S.created, formatAdminDate(detail.created_at)],
@@ -752,10 +782,19 @@ interface EditDocumentProps {
   stale: boolean;
   lookups: AdminLookups | null;
   onChange: (key: keyof FormState, value: string) => void;
+  onPairChange: (
+    valueKey: 'service_id' | 'office_code',
+    textKey: 'service_text' | 'office_text',
+    value: string,
+    text: string,
+    selected: boolean,
+  ) => void;
   onReload: () => void;
 }
 
-function EditDocument({ detail, form, errors, stale, lookups, onChange, onReload }: EditDocumentProps) {
+function EditDocument({ detail, form, errors, stale, lookups, onChange, onPairChange, onReload }: EditDocumentProps) {
+  const services = serviceComboboxOptions(lookups?.services ?? []);
+  const offices = officeComboboxOptions(lookups?.offices ?? []);
   return (
     <div className="space-y-4">
       {detail.status === 'approved' && (
@@ -787,32 +826,26 @@ function EditDocument({ detail, form, errors, stale, lookups, onChange, onReload
       </Field>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label={S.serviceSelect} error={errors.service_id} htmlFor="edit-service">
-          <select
-            id="edit-service"
-            value={form.service_id}
-            onChange={(event) => onChange('service_id', event.target.value)}
-            className="control-outline w-full px-3"
-          >
-            <option value="">{S.all}</option>
-            {(lookups?.services ?? []).map((item) => (
-              <option key={item.id} value={item.id}>{item.name}</option>
-            ))}
-          </select>
-        </Field>
-        <Field label={S.officeSelect} error={errors.office_code} htmlFor="edit-office">
-          <select
-            id="edit-office"
-            value={form.office_code}
-            onChange={(event) => onChange('office_code', event.target.value)}
-            className="control-outline w-full px-3"
-          >
-            <option value="">{S.all}</option>
-            {(lookups?.offices ?? []).map((item) => (
-              <option key={item.code} value={item.code}>{item.name}</option>
-            ))}
-          </select>
-        </Field>
+        <Combobox
+          id="edit-service"
+          label={S.serviceSelect}
+          value={form.service_id}
+          text={form.service_text}
+          options={services}
+          onChange={(value, text, selected) => onPairChange('service_id', 'service_text', value, text, selected)}
+          error={errors.service_id}
+          noOptionsText={S.comboNoOptions}
+        />
+        <Combobox
+          id="edit-office"
+          label={S.officeSelect}
+          value={form.office_code}
+          text={form.office_text}
+          options={offices}
+          onChange={(value, text, selected) => onPairChange('office_code', 'office_text', value, text, selected)}
+          error={errors.office_code}
+          noOptionsText={S.comboNoOptions}
+        />
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">

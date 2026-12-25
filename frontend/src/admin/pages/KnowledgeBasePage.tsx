@@ -53,25 +53,6 @@ function planBody(plan: RepositoryPlan): string {
   });
 }
 
-function summaryLine(plan: RepositoryPlan): string {
-  const kind = plan.replacements > 0 ? S.itemReplacement : S.itemNew;
-  const changes = formatTemplate(S.changeSummary, {
-    new: formatNumber(plan.new_passages),
-    retired: formatNumber(plan.retired_passages),
-  });
-  return formatTemplate(S.summaryLine, { kind, changes });
-}
-
-function totalsLine(next: { passages: number; sources: number } | null): string {
-  if (!next) {
-    return '';
-  }
-  return formatTemplate(S.totalsLine, {
-    sources: countPhrase(next.sources, S.sourceOne, S.sourceMany),
-    passages: countPhrase(next.passages, S.passageOne, S.passageMany),
-  });
-}
-
 function signed(value: number | null): string {
   if (value === null) {
     return formatNumber(0);
@@ -89,16 +70,16 @@ export default function KnowledgeBasePage() {
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyOffset, setHistoryOffset] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [dialog, setDialog] = useState<'publish' | 'detail' | null>(null);
+  const [dialog, setDialog] = useState<'detail' | null>(null);
   const [selectedVersion, setSelectedVersion] = useState<RepositoryHistoryItem | null>(null);
   const [versionDetail, setVersionDetail] = useState<RepositoryVersionDetail | null>(null);
   const [versionLoading, setVersionLoading] = useState(false);
   const [versionError, setVersionError] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [publishError, setPublishError] = useState<string | null>(null);
-  const [stale, setStale] = useState(false);
   const [notice, setNotice] = useState('');
   const overviewRef = useRef<AbortController | null>(null);
+  const publishRequestRef = useRef<{ planToken: string; requestId: string } | null>(null);
 
   const loadOverview = useCallback(async (signal?: AbortSignal) => {
     overviewRef.current?.abort();
@@ -187,29 +168,22 @@ export default function KnowledgeBasePage() {
     }
     setPublishing(true);
     setPublishError(null);
+    const planToken = data.plan.plan_token;
+    const pending = publishRequestRef.current;
+    const requestId =
+      pending && pending.planToken === planToken ? pending.requestId : crypto.randomUUID();
+    publishRequestRef.current = { planToken, requestId };
     try {
       const response = await adminApi.publishRepository({
-        plan_token: data.plan.plan_token,
-        client_request_id: crypto.randomUUID(),
+        plan_token: planToken,
+        client_request_id: requestId,
       });
-      setDialog(null);
-      setStale(false);
+      publishRequestRef.current = null;
       const message = formatTemplate(S.flashPublished, { label: response.version.label });
       setNotice(response.already_applied ? `${message} ${S.alreadyApplied}` : message);
       await loadOverview();
     } catch (caught) {
       if (caught instanceof AdminApiError) {
-        if (
-          caught.code === 'plan_changed'
-          || caught.code === 'nothing_to_publish'
-          || caught.code === 'not_publishable'
-          || caught.code === 'conflict_in_batch'
-        ) {
-          setDialog(null);
-          setStale(true);
-          await loadOverview();
-          return;
-        }
         setPublishError(caught.code === 'rate_limited' ? S.rateLimited : caught.message || S.publishError);
       } else {
         setNetworkError(true);
@@ -262,7 +236,8 @@ export default function KnowledgeBasePage() {
   }
 
   const ready = data.plan.ready_count > 0;
-  const canPublish = ready && data.health.status === 'healthy' && !data.drift.changed;
+  const hasCandidates = data.plan.items.length > 0;
+  const canPublish = ready;
   const historyFrom = historyTotal === 0 ? 0 : historyOffset + 1;
   const historyTo = Math.min(historyOffset + HISTORY_PAGE_SIZE, historyTotal);
 
@@ -273,23 +248,6 @@ export default function KnowledgeBasePage() {
       <p className="main-copy mt-2 max-w-2xl text-sm">{S.subtitle}</p>
 
       {notice && <FlashNotice message={notice} onDismiss={() => setNotice('')} />}
-
-      {stale && (
-        <div className="mt-4 rounded-lg border border-[#F2C94C] bg-[#FFF9E6] p-4" role="status">
-          <p className="text-sm font-bold text-navy">{S.staleTitle}</p>
-          <p className="mt-1 text-sm text-body">{S.staleBody}</p>
-          <button
-            type="button"
-            className="control-outline mt-3 px-4 py-2 text-sm font-semibold"
-            onClick={() => {
-              setStale(false);
-              void loadOverview();
-            }}
-          >
-            {S.reviewAgain}
-          </button>
-        </div>
-      )}
 
       <div className="mt-6 grid gap-4 md:grid-cols-2">
         <section className="card-surface p-6" aria-labelledby="repository-live-title">
@@ -354,12 +312,14 @@ export default function KnowledgeBasePage() {
       <section className="card-surface mt-5 p-6" aria-labelledby="repository-plan-title">
         <h2 id="repository-plan-title" className="text-xl font-bold text-navy">{S.planTitle}</h2>
         <p className="main-copy mt-1 text-sm">{S.planSubtitle}</p>
-        {ready ? (
+        {hasCandidates ? (
           <>
-            <div className="mt-5 rounded-lg border border-[#9FD3B4] bg-[#F0FAF4] p-5">
-              <p className="text-lg font-bold text-navy">{planBanner(data.plan)}</p>
-              <p className="mt-1 text-sm text-body">{planBody(data.plan)}</p>
-            </div>
+            {ready && (
+              <div className="mt-5 rounded-lg border border-[#9FD3B4] bg-[#F0FAF4] p-5">
+                <p className="text-lg font-bold text-navy">{planBanner(data.plan)}</p>
+                <p className="mt-1 text-sm text-body">{planBody(data.plan)}</p>
+              </div>
+            )}
             <div className="admin-table-scroll mt-5">
               <table className="admin-table text-left text-sm">
                 <thead>
@@ -375,7 +335,9 @@ export default function KnowledgeBasePage() {
                     <tr key={item.id} className="border-b border-[#EDF1F7] align-top">
                       <td className="admin-cell-wrap py-3 pr-4">
                         <p className="font-semibold text-navy">{item.display_title}</p>
-                        <p className="mt-1 text-xs text-slate-500">{item.kind === 'replacement' ? S.itemReplacement : S.itemNew}</p>
+                        <p className="mt-1 text-xs text-slate-500">
+                          {item.kind === 'replacement' ? S.itemReplacement : S.itemNew}
+                        </p>
                       </td>
                       <td className="admin-cell-wrap py-3 pr-4 text-sm">
                         {item.retired.length > 0
@@ -419,19 +381,16 @@ export default function KnowledgeBasePage() {
                 <button
                   type="button"
                   className="primary-button px-5 py-2 font-semibold disabled:cursor-not-allowed"
-                  disabled={!canPublish}
+                  disabled={!canPublish || publishing}
                   onClick={() => {
                     setPublishError(null);
-                    setDialog('publish');
+                    void publish();
                   }}
                 >
-                  {S.publish}
+                  {publishing ? S.publishing : S.publish}
                 </button>
-                {!canPublish && (
-                  <p className="max-w-xs text-right text-xs text-muted">
-                    {data.drift.changed ? S.driftBody : data.health.status !== 'healthy' ? S.attention : S.planSubtitle}
-                  </p>
-                )}
+                {!canPublish && <p className="max-w-xs text-right text-xs text-muted">{S.planSubtitle}</p>}
+                {publishError && <p className="max-w-xs text-right text-sm font-semibold text-[#B42318]" role="alert">{publishError}</p>}
               </div>
             </div>
           </>
@@ -520,49 +479,6 @@ export default function KnowledgeBasePage() {
           </div>
         )}
       </section>
-
-      {dialog === 'publish' && (
-        <Dialog
-          title={formatTemplate(S.confirmTitle, { label: data.plan.next?.label ?? '' })}
-          onClose={() => setDialog(null)}
-          footer={
-            <>
-              <button
-                type="button"
-                className="primary-button px-5 py-2 font-semibold"
-                disabled={publishing}
-                onClick={() => void publish()}
-              >
-                {publishing ? S.publishing : S.confirm}
-              </button>
-              <button
-                type="button"
-                className="control-outline px-5 py-2 font-semibold"
-                disabled={publishing}
-                onClick={() => setDialog(null)}
-              >
-                {S.cancel}
-              </button>
-            </>
-          }
-        >
-          <p className="main-copy text-sm">{S.confirmBody1}</p>
-          <p className="main-copy mt-2 text-sm">{S.confirmBody2}</p>
-          {data.plan.next && (
-            <dl className="mt-5 space-y-3 rounded-lg border border-[#D9E2EF] bg-[#F7F9FC] p-4">
-              <div>
-                <dt className="text-xs font-bold uppercase tracking-wide text-slate-500">{S.confirmSummary}</dt>
-                <dd className="mt-1 text-sm font-semibold text-navy">{summaryLine(data.plan)}</dd>
-              </div>
-              <div>
-                <dt className="text-xs font-bold uppercase tracking-wide text-slate-500">{S.confirmTotals}</dt>
-                <dd className="mt-1 text-sm font-semibold text-navy">{totalsLine(data.plan.next)}</dd>
-              </div>
-            </dl>
-          )}
-          {publishError && <p className="mt-4 text-sm font-semibold text-[#B42318]" role="alert">{publishError}</p>}
-        </Dialog>
-      )}
 
       {dialog === 'detail' && selectedVersion && (
         <Dialog

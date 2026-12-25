@@ -1,0 +1,478 @@
+{
+  "CHUNKER_VERSION": "labelled-fact-v6",
+  "stored_run": "aa98c3782b8a0d50bd3c4bbba90db3e6f839f58854903863b51bbbca3724508f",
+  "stored_sub": "aa98c3782b8a0d50bd3c4bbba90db3e6f839f58854903863b51bbbca3724508f",
+  "router_hash": "abbb37cea8bb45a71ac985e159d51ced9281673c08d101db706919b26928fc31",
+  "review_hash": "abbb37cea8bb45a71ac985e159d51ced9281673c08d101db706919b26928fc31",
+  "runner_hash": "fae13ef88cea65ddd3d9e8d339c82748479d7d71880b8e7f0a85dd17217dfdde",
+  "router_payload": {
+    "metadata": {
+      "title": "Barangay_Clearance_Guide_Sample",
+      "service_id": "32fe496b-1bfc-452c-aabd-1ee709673b7e",
+      "doc_category": "applicant_guide",
+      "office_code": "Brgy.",
+      "source_url": "https://dapitancity.gov.ph/",
+      "effective_date": "2026-11-17",
+      "validity_until": "2026-12-31",
+      "service_fields": {
+        "conditions": "local residents only; business clearances use a separate checklist Service Barangay Clearance Office Barangay Affairs Office Sample fee ₱100 sample fee Validity range 17 Nov 2026–31 Dec 2026, sample Sample source: fictional prototype; replace with a verified source before publication. HOW TO APPLY • Fill out the sample clearance form. WHERE TO SUBMIT • Submit on weekdays during office hours. • Bring original documents for verification. • Bring valid identification and the listed residence paper. • Submit at the Barangay Affairs Office desk. • Pay the sample fee and keep the sample receipt. • Barangay Affairs Office, Dapitan City ﴾prototype location﴿. NOTES • No processing time is stated in this sample. SAMPLE VALUES RECAP Sample fee: ₱100 sample fee • This is a prototype sample for interface and extraction testing. • Business clearances use a separate checklist. • Replace this file with a verified source before publication. Validity range: 17 Nov 2026–31 Dec 2026, sample",
+        "doc_category": "applicant_guide",
+        "document_date": "2026-11-17",
+        "fees": "₱100 sample fee",
+        "office_code": "Brgy.",
+        "processing_time": "N/A",
+        "requirements": [
+          "Requirements: completed clearance form",
+          "valid identification",
+          "sample barangay residence paper",
+          "• Fill out the sample clearance form.",
+          "• Submit on weekdays during office hours.",
+          "• Bring original documents for verification.",
+          "• Bring valid identification and the listed residence paper.",
+          "• Submit at the Barangay Affairs Office desk.",
+          "• Pay the sample fee and keep the sample receipt.",
+          "• Barangay Affairs Office, Dapitan City ﴾prototype location﴿.",
+          "• No processing time is stated in this sample.",
+          "• This is a prototype sample for interface and extraction testing.",
+          "• Business clearances use a separate checklist.",
+          "• Replace this file with a verified source before publication."
+        ],
+        "service_id": "32fe496b-1bfc-452c-aabd-1ee709673b7e",
+        "source_url": "https://dapitancity.gov.ph/",
+        "valid_from": "2026-11-17",
+        "valid_until": "2026-12-31"
+      },
+      "field_status": {},
+      "extractor_version": "schema-v2-quality-v1",
+      "extraction_revision": 1,
+      "extraction_schema_version": 1,
+      "chunker_version": "source-aware-labelled-fact-v6",
+      "clean_text_sha256": "",
+      "embedding_model": "BAAI/bge-m3"
+    },
+    "passages": [
+      {
+        "position": 0,
+        "page_number": 1,
+        "section": "",
+        "sha256": "fb7901c1b83af6fb739c9a5104bb580aa0e8810ceb0bfe88c1ad34ac11b74937"
+      },
+      {
+        "position": 1,
+        "page_number": 1,
+        "section": "",
+        "sha256": "7d1290b36b6196c3701689935d7f1843a38d39db023d17bfe8706c326830b602"
+      },
+      {
+        "position": 2,
+        "page_number": 1,
+        "section": "",
+        "sha256": "43465b7e7b6a45778747c765bc47806a7de30a61c5e0a505830671805f536adb"
+      },
+      {
+        "position": 3,
+        "page_number": 1,
+        "section": "",
+        "sha256": "65707c21910b6016ca9fabdb7e43d41c534596f08906600447263cbe08f80634"
+      },
+      {
+        "position": 4,
+        "page_number": 1,
+        "section": "",
+        "sha256": "96703dcf6b3efcc70a6be9a472edfedbc6334b8433a800a351b4dd330ec9c0f3"
+      },
+      {
+        "position": 5,
+        "page_number": 1,
+        "section": "",
+        "sha256": "629d4a92dc0a1e81bfccbf2106d9b676d661f673ff341eabbb2431e118f02f98"
+      },
+      {
+        "position": 6,
+        "page_number": 1,
+        "section": "",
+        "sha256": "1e682a24b4b0db0ad323c4c7473f8d5201f82ea36160c23a894a04bed1957ec5"
+      },
+      {
+        "position": 7,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "4500cac67dc5ab3cfc3b3ff80043da060a44f2da9044f9a6f8785fbf66d0cbda"
+      },
+      {
+        "position": 8,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "f263860cbedb64e7e07cf139c19e9ac9b567d092411689d9da23730c4e911ebe"
+      },
+      {
+        "position": 9,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "167f31f1d09d7a220323c719f1e3479cff29ec56b1d2c14bd3c276215b773205"
+      },
+      {
+        "position": 10,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "08c9531887fe0c5d28b27730df250f6b8f3b8789c41812267a524b79be8258b9"
+      },
+      {
+        "position": 11,
+        "page_number": 1,
+        "section": "HOW TO APPLY",
+        "sha256": "09506dac09a075adf0cc45847b811f21befbbb376a49f5c86b2851f2d7de08b9"
+      },
+      {
+        "position": 12,
+        "page_number": 2,
+        "section": "WHERE TO SUBMIT",
+        "sha256": "52e9fc23c31e3814abba7771e39979aea4de0a2ec326fe76c0a3c4715a6a1fcd"
+      },
+      {
+        "position": 13,
+        "page_number": 3,
+        "section": "NOTES",
+        "sha256": "880351048d3d96e60c26e4e0b59d09b16a6bc1e0b6deb462ae5fb90b5cbc9b3b"
+      },
+      {
+        "position": 14,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "d2ce9b4c7b44ee3fae553731c36ce24766e2b3fff6e93c5e79d8268a0ff1027f"
+      },
+      {
+        "position": 15,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "8d8fdfaae9ee17db57d6bd059b5268e8c08a32c0f791500071a852689921ae02"
+      },
+      {
+        "position": 16,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "0d485a6127bc0c0ee3d49349deb80700dd22a56284ce2038b1d1bc5827ec1a90"
+      }
+    ]
+  },
+  "review_payload": {
+    "metadata": {
+      "title": "Barangay_Clearance_Guide_Sample",
+      "service_id": "32fe496b-1bfc-452c-aabd-1ee709673b7e",
+      "doc_category": "applicant_guide",
+      "office_code": "Brgy.",
+      "source_url": "https://dapitancity.gov.ph/",
+      "effective_date": "2026-11-17",
+      "validity_until": "2026-12-31",
+      "service_fields": {
+        "conditions": "local residents only; business clearances use a separate checklist Service Barangay Clearance Office Barangay Affairs Office Sample fee ₱100 sample fee Validity range 17 Nov 2026–31 Dec 2026, sample Sample source: fictional prototype; replace with a verified source before publication. HOW TO APPLY • Fill out the sample clearance form. WHERE TO SUBMIT • Submit on weekdays during office hours. • Bring original documents for verification. • Bring valid identification and the listed residence paper. • Submit at the Barangay Affairs Office desk. • Pay the sample fee and keep the sample receipt. • Barangay Affairs Office, Dapitan City ﴾prototype location﴿. NOTES • No processing time is stated in this sample. SAMPLE VALUES RECAP Sample fee: ₱100 sample fee • This is a prototype sample for interface and extraction testing. • Business clearances use a separate checklist. • Replace this file with a verified source before publication. Validity range: 17 Nov 2026–31 Dec 2026, sample",
+        "doc_category": "applicant_guide",
+        "document_date": "2026-11-17",
+        "fees": "₱100 sample fee",
+        "office_code": "Brgy.",
+        "processing_time": "N/A",
+        "requirements": [
+          "Requirements: completed clearance form",
+          "valid identification",
+          "sample barangay residence paper",
+          "• Fill out the sample clearance form.",
+          "• Submit on weekdays during office hours.",
+          "• Bring original documents for verification.",
+          "• Bring valid identification and the listed residence paper.",
+          "• Submit at the Barangay Affairs Office desk.",
+          "• Pay the sample fee and keep the sample receipt.",
+          "• Barangay Affairs Office, Dapitan City ﴾prototype location﴿.",
+          "• No processing time is stated in this sample.",
+          "• This is a prototype sample for interface and extraction testing.",
+          "• Business clearances use a separate checklist.",
+          "• Replace this file with a verified source before publication."
+        ],
+        "service_id": "32fe496b-1bfc-452c-aabd-1ee709673b7e",
+        "source_url": "https://dapitancity.gov.ph/",
+        "valid_from": "2026-11-17",
+        "valid_until": "2026-12-31"
+      },
+      "field_status": {},
+      "extractor_version": "schema-v2-quality-v1",
+      "extraction_revision": 1,
+      "extraction_schema_version": 1,
+      "chunker_version": "source-aware-labelled-fact-v6",
+      "clean_text_sha256": "",
+      "embedding_model": "BAAI/bge-m3"
+    },
+    "passages": [
+      {
+        "position": 0,
+        "page_number": 1,
+        "section": "",
+        "sha256": "fb7901c1b83af6fb739c9a5104bb580aa0e8810ceb0bfe88c1ad34ac11b74937"
+      },
+      {
+        "position": 1,
+        "page_number": 1,
+        "section": "",
+        "sha256": "7d1290b36b6196c3701689935d7f1843a38d39db023d17bfe8706c326830b602"
+      },
+      {
+        "position": 2,
+        "page_number": 1,
+        "section": "",
+        "sha256": "43465b7e7b6a45778747c765bc47806a7de30a61c5e0a505830671805f536adb"
+      },
+      {
+        "position": 3,
+        "page_number": 1,
+        "section": "",
+        "sha256": "65707c21910b6016ca9fabdb7e43d41c534596f08906600447263cbe08f80634"
+      },
+      {
+        "position": 4,
+        "page_number": 1,
+        "section": "",
+        "sha256": "96703dcf6b3efcc70a6be9a472edfedbc6334b8433a800a351b4dd330ec9c0f3"
+      },
+      {
+        "position": 5,
+        "page_number": 1,
+        "section": "",
+        "sha256": "629d4a92dc0a1e81bfccbf2106d9b676d661f673ff341eabbb2431e118f02f98"
+      },
+      {
+        "position": 6,
+        "page_number": 1,
+        "section": "",
+        "sha256": "1e682a24b4b0db0ad323c4c7473f8d5201f82ea36160c23a894a04bed1957ec5"
+      },
+      {
+        "position": 7,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "4500cac67dc5ab3cfc3b3ff80043da060a44f2da9044f9a6f8785fbf66d0cbda"
+      },
+      {
+        "position": 8,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "f263860cbedb64e7e07cf139c19e9ac9b567d092411689d9da23730c4e911ebe"
+      },
+      {
+        "position": 9,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "167f31f1d09d7a220323c719f1e3479cff29ec56b1d2c14bd3c276215b773205"
+      },
+      {
+        "position": 10,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "08c9531887fe0c5d28b27730df250f6b8f3b8789c41812267a524b79be8258b9"
+      },
+      {
+        "position": 11,
+        "page_number": 1,
+        "section": "HOW TO APPLY",
+        "sha256": "09506dac09a075adf0cc45847b811f21befbbb376a49f5c86b2851f2d7de08b9"
+      },
+      {
+        "position": 12,
+        "page_number": 2,
+        "section": "WHERE TO SUBMIT",
+        "sha256": "52e9fc23c31e3814abba7771e39979aea4de0a2ec326fe76c0a3c4715a6a1fcd"
+      },
+      {
+        "position": 13,
+        "page_number": 3,
+        "section": "NOTES",
+        "sha256": "880351048d3d96e60c26e4e0b59d09b16a6bc1e0b6deb462ae5fb90b5cbc9b3b"
+      },
+      {
+        "position": 14,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "d2ce9b4c7b44ee3fae553731c36ce24766e2b3fff6e93c5e79d8268a0ff1027f"
+      },
+      {
+        "position": 15,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "8d8fdfaae9ee17db57d6bd059b5268e8c08a32c0f791500071a852689921ae02"
+      },
+      {
+        "position": 16,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "0d485a6127bc0c0ee3d49349deb80700dd22a56284ce2038b1d1bc5827ec1a90"
+      }
+    ]
+  },
+  "runner_payload": {
+    "metadata": {
+      "title": "Barangay_Clearance_Guide_Sample",
+      "service_id": "32fe496b-1bfc-452c-aabd-1ee709673b7e",
+      "doc_category": "applicant_guide",
+      "office_code": "Brgy.",
+      "source_url": "https://dapitancity.gov.ph/",
+      "effective_date": "2026-11-17",
+      "validity_until": "2026-12-31",
+      "service_fields": {
+        "conditions": "local residents only; business clearances use a separate checklist Service Barangay Clearance Office Barangay Affairs Office Sample fee ₱100 sample fee Validity range 17 Nov 2026–31 Dec 2026, sample Sample source: fictional prototype; replace with a verified source before publication. HOW TO APPLY • Fill out the sample clearance form. WHERE TO SUBMIT • Submit on weekdays during office hours. • Bring original documents for verification. • Bring valid identification and the listed residence paper. • Submit at the Barangay Affairs Office desk. • Pay the sample fee and keep the sample receipt. • Barangay Affairs Office, Dapitan City ﴾prototype location﴿. NOTES • No processing time is stated in this sample. SAMPLE VALUES RECAP Sample fee: ₱100 sample fee • This is a prototype sample for interface and extraction testing. • Business clearances use a separate checklist. • Replace this file with a verified source before publication. Validity range: 17 Nov 2026–31 Dec 2026, sample",
+        "doc_category": "applicant_guide",
+        "document_date": "2026-11-17",
+        "fees": "₱100 sample fee",
+        "office_code": "Brgy.",
+        "processing_time": "N/A",
+        "requirements": [
+          "Requirements: completed clearance form",
+          "valid identification",
+          "sample barangay residence paper",
+          "• Fill out the sample clearance form.",
+          "• Submit on weekdays during office hours.",
+          "• Bring original documents for verification.",
+          "• Bring valid identification and the listed residence paper.",
+          "• Submit at the Barangay Affairs Office desk.",
+          "• Pay the sample fee and keep the sample receipt.",
+          "• Barangay Affairs Office, Dapitan City ﴾prototype location﴿.",
+          "• No processing time is stated in this sample.",
+          "• This is a prototype sample for interface and extraction testing.",
+          "• Business clearances use a separate checklist.",
+          "• Replace this file with a verified source before publication."
+        ],
+        "service_id": "32fe496b-1bfc-452c-aabd-1ee709673b7e",
+        "source_url": "https://dapitancity.gov.ph/",
+        "valid_from": "2026-11-17",
+        "valid_until": "2026-12-31"
+      },
+      "field_status": {},
+      "extractor_version": "schema-v2-quality-v1",
+      "extraction_revision": 1,
+      "extraction_schema_version": 1,
+      "chunker_version": "labelled-fact-v6",
+      "clean_text_sha256": "",
+      "embedding_model": "BAAI/bge-m3"
+    },
+    "passages": [
+      {
+        "position": 0,
+        "page_number": 1,
+        "section": "",
+        "sha256": "fb7901c1b83af6fb739c9a5104bb580aa0e8810ceb0bfe88c1ad34ac11b74937"
+      },
+      {
+        "position": 1,
+        "page_number": 1,
+        "section": "",
+        "sha256": "7d1290b36b6196c3701689935d7f1843a38d39db023d17bfe8706c326830b602"
+      },
+      {
+        "position": 2,
+        "page_number": 1,
+        "section": "",
+        "sha256": "43465b7e7b6a45778747c765bc47806a7de30a61c5e0a505830671805f536adb"
+      },
+      {
+        "position": 3,
+        "page_number": 1,
+        "section": "",
+        "sha256": "65707c21910b6016ca9fabdb7e43d41c534596f08906600447263cbe08f80634"
+      },
+      {
+        "position": 4,
+        "page_number": 1,
+        "section": "",
+        "sha256": "96703dcf6b3efcc70a6be9a472edfedbc6334b8433a800a351b4dd330ec9c0f3"
+      },
+      {
+        "position": 5,
+        "page_number": 1,
+        "section": "",
+        "sha256": "629d4a92dc0a1e81bfccbf2106d9b676d661f673ff341eabbb2431e118f02f98"
+      },
+      {
+        "position": 6,
+        "page_number": 1,
+        "section": "",
+        "sha256": "1e682a24b4b0db0ad323c4c7473f8d5201f82ea36160c23a894a04bed1957ec5"
+      },
+      {
+        "position": 7,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "4500cac67dc5ab3cfc3b3ff80043da060a44f2da9044f9a6f8785fbf66d0cbda"
+      },
+      {
+        "position": 8,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "f263860cbedb64e7e07cf139c19e9ac9b567d092411689d9da23730c4e911ebe"
+      },
+      {
+        "position": 9,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "167f31f1d09d7a220323c719f1e3479cff29ec56b1d2c14bd3c276215b773205"
+      },
+      {
+        "position": 10,
+        "page_number": 1,
+        "section": "BARANGAY CLEARANCE APPLICANT GUIDE",
+        "sha256": "08c9531887fe0c5d28b27730df250f6b8f3b8789c41812267a524b79be8258b9"
+      },
+      {
+        "position": 11,
+        "page_number": 1,
+        "section": "HOW TO APPLY",
+        "sha256": "09506dac09a075adf0cc45847b811f21befbbb376a49f5c86b2851f2d7de08b9"
+      },
+      {
+        "position": 12,
+        "page_number": 2,
+        "section": "WHERE TO SUBMIT",
+        "sha256": "52e9fc23c31e3814abba7771e39979aea4de0a2ec326fe76c0a3c4715a6a1fcd"
+      },
+      {
+        "position": 13,
+        "page_number": 3,
+        "section": "NOTES",
+        "sha256": "880351048d3d96e60c26e4e0b59d09b16a6bc1e0b6deb462ae5fb90b5cbc9b3b"
+      },
+      {
+        "position": 14,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "d2ce9b4c7b44ee3fae553731c36ce24766e2b3fff6e93c5e79d8268a0ff1027f"
+      },
+      {
+        "position": 15,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "8d8fdfaae9ee17db57d6bd059b5268e8c08a32c0f791500071a852689921ae02"
+      },
+      {
+        "position": 16,
+        "page_number": 3,
+        "section": "SAMPLE VALUES RECAP",
+        "sha256": "0d485a6127bc0c0ee3d49349deb80700dd22a56284ce2038b1d1bc5827ec1a90"
+      }
+    ]
+  },
+  "run": {
+    "id": "ded097f0-deb5-4333-b506-23452653fc55",
+    "status": "completed",
+    "fingerprint": "aa98c3782b8a0d50bd3c4bbba90db3e6f839f58854903863b51bbbca3724508f",
+    "chunker_version": null,
+    "embedding_model": "BAAI/bge-m3",
+    "clean_text_sha256": null
+  },
+  "doc_meta": {
+    "extractor_version": null,
+    "extraction_revision": null,
+    "extraction_schema_version": null,
+    "chunker_version": null,
+    "clean_text_sha256": null,
+    "embedding_model": null,
+    "status": "approved",
+    "wizard_step": 5,
+    "updated_at": "2026-12-01T07:36:43.282765+00:00"
+  },
+  "extraction": null
+}

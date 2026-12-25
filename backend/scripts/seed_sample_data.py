@@ -1,8 +1,18 @@
 import argparse
 
-from app.db import supabase
-
 REQUIRED_FIELDS = ["requirements", "office", "fees", "processing_time", "conditions"]
+AUDIT_SERVICE_NAMES = ("Barangay Clearance", "Sanitary Permit")
+SERVICE_KEY_COLUMNS = "id, name, short_name, name_i18n, keywords, exclude_keywords"
+
+
+def default_client():
+    from app.db import supabase
+
+    return supabase
+
+
+def resolve_client(client=None):
+    return client if client is not None else default_client()
 
 # SAMPLE placeholder. Replace with the verified city office directory and contact page URLs.
 REFERRAL_DIRECTORY_URL = "https://dapitancity.gov.ph"
@@ -60,13 +70,25 @@ SERVICES = [
         "name": "PWD ID Renewal",
         "name_i18n": {
             "en": "PWD ID renewal",
-            "fil": "PWD ID renewal",
-            "ceb": "PWD ID renewal",
+            "fil": "Pag-renew ng PWD ID",
+            "ceb": "Pag-renew sa PWD ID",
         },
-        "description": "Renewal requirements for a Person with Disability ID.",
-        "office": "Social Services Office",
-        "keywords": ["pwd id", "pwd", "person with disability id"],
-        "exclude_keywords": [],
+        "short_name": "PWD ID",
+        "description": "Renewal requirements for a Person with Disability ID in Dapitan City (prototype sample).",
+        "office": "CSWDO",
+        "is_demo": False,
+        "keywords": [
+            "pwd id",
+            "pwd",
+            "person with disability id",
+            "pwd id renewal",
+            "pwd renewal",
+            "pag-renew ng pwd id",
+            "pag-renew sa pwd id",
+            "renewal ng pwd id",
+            "id sa pwd",
+        ],
+        "exclude_keywords": ["new pwd id", "bagong pwd id", "bag-ong pwd id"],
         "required_fields": REQUIRED_FIELDS,
         "portal_name": "Dapitan City eBOSS",
         "portal_url": "https://dapitancity.gov.ph",
@@ -77,11 +99,83 @@ SERVICES = [
             "ceb": "Gamita ang opisyal nga portal sa siyudad aron makumpirma ang kasalukuyang impormasyon bahin sa PWD ID.",
         },
         **referral_data(
-            "City Social Welfare and Development Office / PWD focal person",
+            "City Social Welfare and Development Office (CSWDO)",
             {
-                "ceb": "Pangutan-a ang may kalabotang opisina bahin sa kasamtangang renewal fee ug mga kinahanglanon.",
-                "fil": "Magtanong sa kinauukulang tanggapan tungkol sa kasalukuyang renewal fee at mga kinakailangan.",
-                "en": "Ask the responsible office about the current renewal fee and requirements.",
+                "ceb": "Pangutan-a ang CSWDO bahin sa kasamtangang renewal fee ug mga kinahanglanon.",
+                "fil": "Magtanong sa CSWDO tungkol sa kasalukuyang renewal fee at mga kinakailangan.",
+                "en": "Ask the CSWDO about the current PWD ID renewal fee and requirements.",
+            },
+        ),
+    },
+    {
+        "name": "Barangay Clearance",
+        "name_i18n": {
+            "en": "Barangay clearance",
+            "fil": "Barangay clearance",
+            "ceb": "Clearance sa barangay",
+        },
+        "short_name": "Barangay Clearance",
+        "description": "Requirements for a new barangay clearance in Dapitan City (prototype sample).",
+        "office": "Barangay Affairs Office",
+        "is_demo": False,
+        "keywords": [
+            "barangay clearance",
+            "clearance sa barangay",
+            "barangay clearance application",
+            "barangay permit",
+        ],
+        "exclude_keywords": ["renew", "renewal", "pag-renew", "pagre-renew"],
+        "required_fields": REQUIRED_FIELDS,
+        "portal_name": "Dapitan City eBOSS",
+        "portal_url": "https://dapitancity.gov.ph",
+        "portal_display_url": "dapitancity.gov.ph",
+        "portal_description_i18n": {
+            "en": "Use the official city portal to confirm current barangay clearance information.",
+            "fil": "Gamitin ang opisyal na portal ng lungsod upang kumpirmahin ang kasalukuyang impormasyon sa barangay clearance.",
+            "ceb": "Gamita ang opisyal nga portal sa siyudad aron makumpirma ang kasalukuyang impormasyon bahin sa barangay clearance.",
+        },
+        **referral_data(
+            "Barangay Affairs Office",
+            {
+                "ceb": "Pangutan-a ang Barangay Affairs Office bahin sa mga kinahanglanon ug bayad.",
+                "fil": "Magtanong sa Barangay Affairs Office tungkol sa mga kinakailangan at bayad.",
+                "en": "Ask the Barangay Affairs Office about the current requirements and fees.",
+            },
+        ),
+    },
+    {
+        "name": "Sanitary Permit",
+        "name_i18n": {
+            "en": "Sanitary permit",
+            "fil": "Permit sa kalinisan",
+            "ceb": "Permit sa kahinlo",
+        },
+        "short_name": "Sanitary Permit",
+        "description": "Requirements for a new sanitary permit in Dapitan City (prototype sample).",
+        "office": "City Health Office",
+        "is_demo": False,
+        "keywords": [
+            "sanitary permit",
+            "permit sa kalinisan",
+            "permit sa kahinlo",
+            "sanitary permit application",
+        ],
+        "exclude_keywords": ["renew", "renewal", "pag-renew", "pagre-renew"],
+        "required_fields": REQUIRED_FIELDS,
+        "portal_name": "Dapitan City eBOSS",
+        "portal_url": "https://dapitancity.gov.ph",
+        "portal_display_url": "dapitancity.gov.ph",
+        "portal_description_i18n": {
+            "en": "Use the official city portal to confirm current sanitary permit information.",
+            "fil": "Gamitin ang opisyal na portal ng lungsod upang kumpirmahin ang kasalukuyang impormasyon sa sanitary permit.",
+            "ceb": "Gamita ang opisyal nga portal sa siyudad aron makumpirma ang kasalukuyang impormasyon bahin sa sanitary permit.",
+        },
+        **referral_data(
+            "City Health Office",
+            {
+                "ceb": "Pangutan-a ang City Health Office bahin sa mga kinahanglanon, bayad ug gidugayon.",
+                "fil": "Magtanong sa City Health Office tungkol sa mga kinakailangan, bayad at tagal ng pagproseso.",
+                "en": "Ask the City Health Office about the current requirements, fees and processing time.",
             },
         ),
     },
@@ -249,37 +343,89 @@ SECTION_BY_FIELD = {
 }
 
 
-def get_or_create(table: str, match: dict, payload: dict) -> str:
-    existing = supabase.table(table).select("id").match(match).limit(1).execute().data
-    if existing:
-        record_id = existing[0]["id"]
-        supabase.table(table).update(payload).eq("id", record_id).execute()
-        return str(record_id)
-    created = supabase.table(table).insert(payload).execute().data
-    return str(created[0]["id"])
+def _normalized_name(value: object) -> str:
+    return " ".join(str(value or "").casefold().split())
 
 
-def ensure_published(document_id: str) -> None:
-    rows = (
-        supabase.table("documents")
-        .select("id, status, updated_at, published_at")
-        .eq("id", document_id)
-        .limit(1)
+def _service_names(record: dict) -> set[str]:
+    values = [record.get("name"), record.get("short_name")]
+    translations = record.get("name_i18n")
+    if isinstance(translations, dict):
+        values.extend(translations.values())
+    elif isinstance(translations, str):
+        values.append(translations)
+    return {name for value in values if (name := _normalized_name(value))}
+
+
+def _service_rows(client) -> list[dict]:
+    return list(
+        client.table("services")
+        .select(SERVICE_KEY_COLUMNS)
+        .limit(1000)
         .execute()
         .data
         or []
     )
-    if not rows:
-        return
-    row = rows[0]
-    if str(row.get("status") or "") != "approved" or row.get("published_at"):
-        return
-    supabase.table("documents").update(
-        {"published_at": row.get("updated_at")}
-    ).eq("id", document_id).execute()
 
 
-def seed_document_fields(document_id: str, service_id: str, chunk_ids: dict[str, str], fields: dict) -> None:
+def _matching_service_rows(rows: list[dict], service: dict) -> list[dict]:
+    wanted = _service_names(service)
+    return [row for row in rows if _service_names(row) & wanted]
+
+
+def print_service_exclude_keywords(client, label: str) -> None:
+    rows = _service_rows(client)
+    for name in AUDIT_SERVICE_NAMES:
+        matches = _matching_service_rows(rows, {"name": name})
+        found = [row.get("exclude_keywords") for row in matches]
+        print(f"{label}: {name} exclude_keywords={found if found else 'NOT FOUND'}")
+
+
+def seed_services(client) -> list[str]:
+    rows = _service_rows(client)
+    service_ids: list[str] = []
+    for service in SERVICES:
+        matches = _matching_service_rows(rows, service)
+        if matches:
+            for row in matches:
+                client.table("services").update(
+                    {
+                        "keywords": service["keywords"],
+                        "exclude_keywords": service["exclude_keywords"],
+                    }
+                ).eq("id", row["id"]).execute()
+                row["keywords"] = service["keywords"]
+                row["exclude_keywords"] = service["exclude_keywords"]
+            service_ids.append(str(matches[0]["id"]))
+            continue
+        created = client.table("services").insert(service).execute().data
+        service_ids.append(str(created[0]["id"]))
+        rows.extend(created)
+    return service_ids
+
+
+def get_or_create(table: str, match: dict, payload: dict, client=None) -> str:
+    client = resolve_client(client)
+    existing = client.table(table).select("id").match(match).limit(1).execute().data
+    if existing:
+        record_id = existing[0]["id"]
+        update = dict(payload)
+        if table == "documents":
+            update.pop("status", None)
+            update.pop("published_at", None)
+        client.table(table).update(update).eq("id", record_id).execute()
+        return str(record_id)
+    created = client.table(table).insert(payload).execute().data
+    return str(created[0]["id"])
+
+
+def seed_document_fields(
+    document_id: str,
+    service_id: str,
+    chunk_ids: dict[str, str],
+    fields: dict,
+    client=None,
+) -> None:
     for field_key, value in fields.items():
         get_or_create(
             "document_fields",
@@ -291,61 +437,67 @@ def seed_document_fields(document_id: str, service_id: str, chunk_ids: dict[str,
                 "value": value,
                 "evidence_chunk_id": chunk_ids[SECTION_BY_FIELD[field_key]],
             },
+            client=client,
         )
 
 
-def seed_demo_service(service: dict, document: dict, fields: dict) -> None:
-    service_id = get_or_create("services", {"name": service["name"]}, service)
+def seed_demo_service(service: dict, document: dict, fields: dict, client=None) -> None:
+    client = resolve_client(client)
+    service_id = get_or_create("services", {"name": service["name"]}, service, client=client)
     document_payload = dict(document)
     document_payload["service_id"] = service_id
-    document_id = get_or_create("documents", {"title": document["title"]}, document_payload)
-    ensure_published(document_id)
+    document_id = get_or_create("documents", {"title": document["title"]}, document_payload, client=client)
 
     # TODO: embeddings are created later by the ingestion pipeline.
     chunk_id = get_or_create(
         "chunks",
-        {"document_id": document_id, "section": "Demo evidence"},
+        {"document_id": document_id, "position": 1},
         {
             "document_id": document_id,
             "section": "Demo evidence",
             "content": "Demo evidence content for limitation notice testing.",
             "position": 1,
         },
+        client=client,
     )
     seed_document_fields(
         document_id,
         service_id,
         {section: chunk_id for section in SECTION_BY_FIELD.values()},
         fields,
+        client=client,
     )
 
 
-def main(with_limitation_demos: bool = False) -> None:
-    service_ids: list[str] = []
-    for service in SERVICES:
-        service_ids.append(get_or_create("services", {"name": service["name"]}, service))
+def main(with_limitation_demos: bool = False, client=None) -> None:
+    client = resolve_client(client)
+    print_service_exclude_keywords(client, "Before")
+
+    service_ids = seed_services(client)
+
+    print_service_exclude_keywords(client, "After")
 
     document_payload = dict(DOCUMENT)
     document_payload["service_id"] = service_ids[0]
-    document_id = get_or_create("documents", {"title": DOCUMENT["title"]}, document_payload)
-    ensure_published(document_id)
+    document_id = get_or_create("documents", {"title": DOCUMENT["title"]}, document_payload, client=client)
 
     chunk_ids: dict[str, str] = {}
     # TODO: embeddings are created later by the ingestion pipeline.
     for position, (section, content) in enumerate(CHUNKS, start=1):
         chunk_id = get_or_create(
             "chunks",
-            {"document_id": document_id, "section": section},
+            {"document_id": document_id, "position": position},
             {
                 "document_id": document_id,
                 "section": section,
                 "content": content,
                 "position": position,
             },
+            client=client,
         )
         chunk_ids[section] = chunk_id
 
-    seed_document_fields(document_id, service_ids[0], chunk_ids, FIELDS)
+    seed_document_fields(document_id, service_ids[0], chunk_ids, FIELDS, client=client)
 
     demo_count = 0
     if with_limitation_demos:
@@ -355,7 +507,7 @@ def main(with_limitation_demos: bool = False) -> None:
             DEMO_DOCUMENTS,
             [missing_fields, FIELDS],
         ):
-            seed_demo_service(service, document, fields)
+            seed_demo_service(service, document, fields, client=client)
             demo_count += 1
 
     print(

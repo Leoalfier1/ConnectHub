@@ -28,6 +28,9 @@ export function writeStorage(key: string, value: unknown): void {
 const LAST_QUESTION_KEY = 'connecthub.lastQuestion';
 const CLIENT_REQUEST_ID_KEY = 'connecthub.clientRequestId';
 const RESULT_KEY_PREFIX = 'connecthub.result.';
+const THREAD_ID_KEY = 'connecthub.threadId';
+const THREAD_JOBS_KEY = 'connecthub.threadJobs';
+const MAX_THREAD_JOBS = 20;
 
 export function saveLastQuestion(question: string): void {
   try {
@@ -145,6 +148,69 @@ export function readPendingQuestion(jobId: string): string {
 export function clearPendingQuestion(jobId: string): void {
   try {
     window.sessionStorage.removeItem(questionStorageKey(jobId));
+  } catch {
+    return;
+  }
+}
+
+export function saveThreadId(threadId: string): void {
+  try {
+    window.sessionStorage.setItem(THREAD_ID_KEY, threadId);
+  } catch {
+    return;
+  }
+}
+
+export function readThreadId(): string {
+  try {
+    return window.sessionStorage.getItem(THREAD_ID_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function clearThreadId(): void {
+  try {
+    window.sessionStorage.removeItem(THREAD_ID_KEY);
+  } catch {
+    return;
+  }
+}
+
+function readThreadJobIds(): string[] {
+  try {
+    const raw = window.sessionStorage.getItem(THREAD_JOBS_KEY);
+    if (raw === null) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter((value): value is string => typeof value === 'string');
+  } catch {
+    return [];
+  }
+}
+
+export function saveThreadJobId(jobId: string): void {
+  const ids = readThreadJobIds();
+  if (ids.includes(jobId)) {
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(
+      THREAD_JOBS_KEY,
+      JSON.stringify([...ids, jobId].slice(-MAX_THREAD_JOBS)),
+    );
+  } catch {
+    return;
+  }
+}
+
+export function clearThreadJobIds(): void {
+  try {
+    window.sessionStorage.removeItem(THREAD_JOBS_KEY);
   } catch {
     return;
   }

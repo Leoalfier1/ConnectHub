@@ -1,6 +1,6 @@
 import os
 
-from app.admin.sources.config import int_env
+from app.admin.sources.config import float_env, int_env
 
 
 def embedding_backend() -> str:
@@ -33,6 +33,14 @@ def passage_target_chars() -> int:
 
 def passage_max_chars() -> int:
     return max(300, int_env("PASSAGE_MAX_CHARS", 1400))
+
+
+def overlap_chars() -> int:
+    return max(0, min(passage_target_chars() // 2, int_env("OVERLAP_CHARS", 120)))
+
+
+def index_min_coverage() -> float:
+    return float_env("INDEX_MIN_COVERAGE", 0.99, 0.0, 1.0)
 
 
 def index_stale_seconds() -> int:

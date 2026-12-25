@@ -12,6 +12,7 @@ export interface AdminStats {
   services_with_documents: number;
   pending: number;
   approved: number;
+  approved_not_published: number;
   recently_updated: number;
   recent_days: number;
 }
@@ -108,6 +109,9 @@ export interface SourceLimits {
   max_upload_mb: number;
   max_pdf_pages: number;
   max_html_mb: number;
+  max_files_per_upload?: number;
+  max_image_pixels?: number;
+  ocr_max_pages?: number;
 }
 
 export interface SourceServiceRef extends AdminServiceRef {
@@ -124,16 +128,77 @@ export interface SourceLookups {
   services: SourceServiceRef[];
   offices: AdminOfficeRef[];
   categories: SourceCategory[];
+  extensions?: string[];
+  formats?: string[];
+  ocr_available?: boolean;
+  ocr_languages?: string[];
+  legacy_conversion_available?: boolean;
+}
+
+export interface SourceBlockSource {
+  page: number;
+  bbox: number[];
+  source: string | null;
+}
+
+export interface ExtractionCell {
+  text: string;
+  is_header: boolean;
+  row: number;
+  col: number;
+  page: number;
+  bbox: number[];
 }
 
 export type SourceExtractionBlock =
-  | { type: 'heading' | 'paragraph' | 'list_item'; page: number; text: string }
-  | { type: 'table'; page: number; header: string[]; rows: string[][] };
+  | {
+      id?: string;
+      type: 'heading' | 'paragraph' | 'list_item' | 'footnote' | 'caption';
+      page: number;
+      text: string;
+      order?: number;
+      level?: number;
+      parent_id?: string | null;
+      bbox?: number[];
+      source?: SourceBlockSource;
+      confidence?: number | null;
+    }
+  | {
+      id?: string;
+      type: 'table';
+      page: number;
+      header: string[];
+      rows: string[][];
+      cells?: ExtractionCell[][];
+      order?: number;
+      bbox?: number[];
+      source?: SourceBlockSource;
+      confidence?: number | null;
+    };
+
+export interface SourceExtractionStatus {
+  status: 'processing' | 'done' | 'failed' | string;
+  phase: string;
+  done: number;
+  total: number;
+  error_code: string | null;
+  message_code: string | null;
+  message?: string;
+}
+
+export interface SourceExtractionStateResponse {
+  document: SourceSummary;
+  extraction_status: SourceExtractionStatus;
+}
 
 export interface SourceSummary {
   id: string;
   title: string;
   source_kind: 'pdf' | 'webpage' | string;
+  doc_type?: string;
+  source_format?: string;
+  mime_type?: string;
+  ocr_used?: boolean;
   original_filename: string | null;
   file_size_bytes: number | null;
   page_count: number | null;
@@ -143,18 +208,92 @@ export interface SourceSummary {
   max_step: number;
   created_at: string;
   updated_at: string;
+  extraction_status?: SourceExtractionStatus;
+}
+
+export interface ExtractionIssue {
+  code: string;
+  severity: 'high' | 'medium' | 'low' | string;
+  message: string;
+  page?: number | null;
+}
+
+export interface ExtractionRevision {
+  id: string;
+  document_id: string;
+  revision: number;
+  changed_by: string | null;
+  changed_by_name: string | null;
+  summary: string | null;
+  created_at: string;
+}
+
+export interface ExtractionEditOperation {
+  op: string;
+  block_id: string;
+  [key: string]: string | string[] | number | boolean | null | undefined;
+}
+
+export interface ExtractionEditResponse {
+  document: SourceSummary;
+  extraction: SourceExtraction;
+  revision: {
+    revision: number;
+    previous_revision: number;
+    block_count: number;
+  };
+  operation_counts: Record<string, number>;
+}
+
+export interface ExtractionConfirmResponse {
+  document: SourceSummary;
+  extraction: SourceExtraction;
+  confirmed: { by: string; by_id: string; at: string };
+}
+
+export interface ExtractionRevertResponse {
+  document: SourceSummary;
+  extraction: SourceExtraction;
+  revision: {
+    revision: number;
+    previous_revision: number;
+    block_count: number;
+  };
 }
 
 export interface SourceExtraction {
   document_id: string;
   title: string;
   method: 'pdf_text' | 'html' | string;
+  source_format?: string;
+  schema_version?: number;
   page_count: number;
   char_count: number;
   blocks: SourceExtractionBlock[];
   warnings: { code: string; message: string; page?: number }[];
   truncated: boolean;
   extracted_at: string;
+  extractor_version?: string | null;
+  quality?: Record<string, unknown>;
+  quality_score?: number | null;
+  issues: ExtractionIssue[];
+  revision?: number;
+  edited?: boolean;
+  confirmed_by?: string | null;
+  confirmed_at?: string | null;
+  needs_confirmation?: boolean;
+  page_furniture?: unknown[];
+  page?: number;
+  per_page?: number;
+  total_pages?: number;
+  total_blocks?: number;
+  ocr?: {
+    used: boolean;
+    confidence: number | null;
+    engine: string | null;
+    verified: boolean;
+    low_confidence_pages: number[];
+  };
 }
 
 export interface SourceUrlValidation {
@@ -166,17 +305,41 @@ export interface SourceUrlValidation {
   duplicate_of: { id: string; title: string } | null;
 }
 
+export type FieldSuggestionStatus = 'found' | 'not_found' | 'conflict' | 'low_confidence';
+
+export interface FieldSuggestion {
+  field: string;
+  value: unknown;
+  status: FieldSuggestionStatus;
+  display: string;
+  confidence: number;
+  method: string;
+  sources: Record<string, unknown>[];
+  alternatives: unknown[];
+  admin_set: boolean;
+  confirmed_absent: boolean;
+}
+
 export interface SourceMetadataResponse {
   document_id: string;
   wizard_step: number;
   values: Record<string, unknown>;
   suggestions: Record<string, unknown>;
   suggested_keys: string[];
+  field_suggestions?: Record<string, FieldSuggestion>;
+  field_status?: Record<string, string>;
+  clean_text_available?: boolean;
+  prefilled?: boolean;
+  prefilled_at?: string | null;
+  extraction_revision?: number;
+  suggestions_revision?: number;
   source_url_locked: boolean;
   version_note: { replaces: { id: string; title: string } } | null;
   lookups: Pick<SourceLookups, 'services' | 'offices' | 'categories'>;
   updated_at: string;
   warnings?: { code: string; message: string }[];
+  service_created?: boolean;
+  office_created?: boolean;
 }
 
 export interface SourceAdvanceResponse {
@@ -189,6 +352,9 @@ export interface SourceMetadataPayload {
   values: Record<string, unknown>;
   mode: 'draft' | 'continue';
   expected_updated_at: string;
+  confirm_new_service?: boolean;
+  confirm_new_office?: boolean;
+  confirm_absent?: Record<string, boolean>;
 }
 
 export interface AdminDocumentUpdate {
@@ -208,7 +374,6 @@ export interface AdminDocumentUpdateResponse extends AdminDocumentDetail {
 
 export interface AdminDocumentQuery {
   q: string;
-  status: string;
   service: string;
   office: string;
   page: number;
@@ -216,6 +381,34 @@ export interface AdminDocumentQuery {
 }
 
 export type IndexRunStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export type IndexCheckStatus = 'ok' | 'warning' | 'fail';
+
+export interface IndexIntegrityCheck {
+  key: string;
+  status: IndexCheckStatus;
+  ok: boolean;
+  message: string;
+  detail?: Record<string, unknown>;
+}
+
+export interface IndexIntegrity {
+  ok: boolean;
+  failed: string[];
+  warnings: string[];
+  coverage?: number | null;
+  checks: IndexIntegrityCheck[];
+}
+
+export type IndexPhaseDetail =
+  | 'loading_model'
+  | 'cleaning'
+  | 'chunking'
+  | 'metadata'
+  | 'embedding'
+  | 'verifying'
+  | 'saving'
+  | null;
 
 export interface IndexRun {
   id: string;
@@ -229,8 +422,17 @@ export interface IndexRun {
   embedding_dim: number | null;
   is_stub: boolean;
   error_code: string | null;
-  started_at: string;
+  started_at: string | null;
   finished_at: string | null;
+  elapsed_seconds: number;
+  passages_per_second: number | null;
+  eta_seconds: number | null;
+  phase_detail: IndexPhaseDetail;
+  chunker_version?: string | null;
+  clean_text_sha256?: string | null;
+  integrity?: IndexIntegrity | null;
+  warnings?: string[];
+  resumed_from?: number | null;
 }
 
 export interface IndexState {
@@ -238,15 +440,52 @@ export interface IndexState {
   title: string;
   status: IndexRunStatus;
   can_start: boolean;
+  can_reindex: boolean;
   can_cancel: boolean;
   document_status: string;
   document_updated_at: string;
+  stale?: boolean;
+  clean_text_stale?: boolean;
+  reason_code?: string;
+  fresh?: boolean;
+  continue_allowed?: boolean;
   extraction_available: boolean;
   passages_total: number;
+  chunker_version?: string | null;
   run: IndexRun | null;
+  integrity?: IndexIntegrity | null;
   is_stub: boolean;
   max_passages: number;
   warnings: string[];
+}
+
+export interface IndexChunk {
+  id: string;
+  position: number;
+  section: string | null;
+  page_number: number;
+  page_start?: number | null;
+  page_end?: number | null;
+  content: string;
+  char_count: number;
+  char_start?: number | null;
+  char_end?: number | null;
+  token_count?: number | null;
+  chunker_version?: string | null;
+  field_keys: string[];
+  kind?: string | null;
+  labelled_fact?: boolean;
+  block_ids: string[];
+  has_embedding: boolean;
+}
+
+export interface IndexChunkResponse {
+  document_id: string;
+  items: IndexChunk[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error';
@@ -315,6 +554,11 @@ export interface ReviewPassage {
   page_number: number;
   content: string;
   char_count: number;
+  chunker_version?: string | null;
+  field_keys?: string[];
+  kind?: string | null;
+  char_start?: number | null;
+  char_end?: number | null;
 }
 
 export interface ReviewPassageResponse {
@@ -356,7 +600,32 @@ export interface ReviewDetail {
     id: string;
     title: string;
     doc_type: string;
+    source_format?: string;
+    mime_type?: string;
+    ocr?: {
+      used: boolean;
+      confidence: number | null;
+      engine: string | null;
+      verified: boolean;
+      verified_at: string | null;
+      verified_by: string | null;
+      verified_by_name: string | null;
+      low_confidence_pages: number[];
+    };
     status: string;
+    extraction?: {
+      revision: number;
+      edited: boolean;
+      edited_by: string | null;
+      edited_at: string | null;
+      confirmed_by: string | null;
+      confirmed_by_name: string | null;
+      confirmed_at: string | null;
+      needs_confirmation: boolean;
+      quality_score: number | null;
+      issues: ExtractionIssue[];
+      extractor_version: string | null;
+    } | null;
     service_id: string | null;
     service_name: string;
     office_code: string;
@@ -380,13 +649,27 @@ export interface ReviewDetail {
     note: string | null;
   } | null;
   index: IndexRun | null;
+  chunker_version?: string | null;
+  integrity?: IndexIntegrity | null;
+  field_evidence?: Record<
+    string,
+    {
+      evidence_chunk_id: string | null;
+      citation: ReviewCitation | null;
+      status: string;
+    }
+  >;
   checks: SubmissionCheck[];
   blocking: boolean;
   errors: number;
   warnings: number;
   fingerprint: string;
   fields: ReviewField[];
+  field_status?: Record<string, string>;
+  field_suggestions?: Record<string, FieldSuggestion>;
+  suggestions_stale?: boolean;
   passages_total: number;
+  approval_blockers?: { code: string; message: string }[];
   history: ReviewHistoryItem[];
   self_approval: { same_actor: boolean; allowed: boolean };
 }
@@ -410,6 +693,8 @@ export interface DecisionPayload {
 export interface DecisionResponse {
   status: string;
   submission_no: number;
+  published: boolean;
+  version_label: string | null;
   published_at: string | null;
   message: string;
 }

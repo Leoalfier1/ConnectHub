@@ -8,6 +8,7 @@ import type {
   JobStatus,
   Language,
   SourcePreview,
+  Thread,
   VoiceEventRequest,
 } from '../types';
 
@@ -36,6 +37,24 @@ export class NetworkError extends Error {
     super(message);
     this.name = 'NetworkError';
   }
+}
+
+export type RequestFailureKind = 'offline' | 'server_unreachable' | 'server_error' | 'api_error';
+
+export async function classifyRequestError(
+  error: unknown,
+  checkPing: () => Promise<boolean> = pingServer,
+): Promise<RequestFailureKind> {
+  if (error instanceof ApiError) {
+    return error.status >= 500 ? 'server_error' : 'api_error';
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'offline';
+  }
+  if (error instanceof NetworkError || error instanceof TypeError) {
+    return (await checkPing()) ? 'server_unreachable' : 'offline';
+  }
+  return 'api_error';
 }
 
 function extractDetail(payload: unknown): string | null {
@@ -76,7 +95,8 @@ function extractApiErrorCode(payload: unknown): ApiErrorCode | null {
   if (
     code === 'empty_question' ||
     code === 'question_too_long' ||
-    code === 'invalid_request'
+    code === 'invalid_request' ||
+    code === 'internal_error'
   ) {
     return code;
   }
@@ -176,6 +196,9 @@ export const api = {
     return request<CancelResponse>(`/api/ask/${encodeURIComponent(jobId)}/cancel`, {
       method: 'POST',
     });
+  },
+  getThread(threadId: string, signal?: AbortSignal): Promise<Thread> {
+    return request<Thread>(`/api/threads/${encodeURIComponent(threadId)}`, { signal });
   },
   getSourcePreview(documentId: string, language: Language, signal?: AbortSignal): Promise<SourcePreview> {
     return request<SourcePreview>(

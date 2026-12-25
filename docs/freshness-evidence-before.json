@@ -1,0 +1,194 @@
+{
+  "items": [
+    {
+      "document_id": "8260d305-8c85-48f5-821a-bd85aead3b6f",
+      "title": "PWD_ID_Guide_Sample",
+      "status": "pending",
+      "doc_category": "applicant_guide",
+      "source_format": "pdf",
+      "extraction": {
+        "revision": 1,
+        "extractor_version": "schema-v2-quality-v1",
+        "confirmed": true
+      },
+      "run": {
+        "id": "86b86b35-7d84-4061-bdb3-1c0b9b5734ef",
+        "status": "completed",
+        "chunker_version": "labelled-fact-v6",
+        "embedding_model": "BAAI/bge-m3",
+        "clean_text_sha256": "72a39ca77df29c6c804e4b4f481d1b59be8131daf249fcf567f5d5a90b619944"
+      },
+      "current_clean_text_sha256": "72a39ca77df29c6c804e4b4f481d1b59be8131daf249fcf567f5d5a90b619944",
+      "fingerprint": "5024fcf9f09dde65d44138f93233e9bdd5748250ee2de1dcef5f4507b5e06ae1",
+      "index_fingerprint": "5024fcf9f09dde65d44138f93233e9bdd5748250ee2de1dcef5f4507b5e06ae1",
+      "stale": false,
+      "stale_components": [],
+      "clean_text_stale": false,
+      "indexing_state": {
+        "reason_code": "ready",
+        "fresh": true,
+        "continue_allowed": true,
+        "stale_components": []
+      },
+      "submission": {
+        "blocking": false,
+        "codes": [],
+        "stale_components": []
+      },
+      "approval_blockers": {
+        "codes": [],
+        "components": []
+      },
+      "consistent": true
+    },
+    {
+      "document_id": "349a922a-a72a-4b8d-b901-8b388d5fb039",
+      "title": "Business_Permit_Guide_v2",
+      "status": "draft",
+      "doc_category": "applicant_guide",
+      "source_format": "pdf",
+      "extraction": {
+        "revision": 1,
+        "extractor_version": "schema-v2-quality-v1",
+        "confirmed": true
+      },
+      "run": {
+        "id": "296d00d5-4b62-4750-98ad-7fa6681713fc",
+        "status": "completed",
+        "chunker_version": "labelled-fact-v6",
+        "embedding_model": "BAAI/bge-m3",
+        "clean_text_sha256": "cb983d6484fe967df451d244a5c82319a86915dcd67e7428d0301b2da73f8991"
+      },
+      "current_clean_text_sha256": "cb983d6484fe967df451d244a5c82319a86915dcd67e7428d0301b2da73f8991",
+      "fingerprint": "9fdbbc113862202bffd4979dc7217f17737853d16ca48d24774a02f62bb41054",
+      "index_fingerprint": "9fdbbc113862202bffd4979dc7217f17737853d16ca48d24774a02f62bb41054",
+      "stale": false,
+      "stale_components": [],
+      "clean_text_stale": false,
+      "indexing_state": {
+        "reason_code": "ready",
+        "fresh": true,
+        "continue_allowed": true,
+        "stale_components": []
+      },
+      "submission": {
+        "blocking": false,
+        "codes": [],
+        "stale_components": []
+      },
+      "approval_blockers": {
+        "codes": [],
+        "components": []
+      },
+      "consistent": true
+    },
+    {
+      "document_id": "1406dc56-6d1f-45e5-8992-01bb3fa5efa7",
+      "title": "Barangay_Clearance_Guide_Sample",
+      "status": "approved",
+      "doc_category": "applicant_guide",
+      "source_format": "pdf",
+      "extraction": {
+        "revision": null,
+        "extractor_version": null,
+        "confirmed": false
+      },
+      "run": {
+        "id": "ded097f0-deb5-4333-b506-23452653fc55",
+        "status": "completed",
+        "chunker_version": null,
+        "embedding_model": "BAAI/bge-m3",
+        "clean_text_sha256": null
+      },
+      "current_clean_text_sha256": null,
+      "fingerprint": "fae13ef88cea65ddd3d9e8d339c82748479d7d71880b8e7f0a85dd17217dfdde",
+      "index_fingerprint": "aa98c3782b8a0d50bd3c4bbba90db3e6f839f58854903863b51bbbca3724508f",
+      "stale": true,
+      "stale_components": [
+        "stored_fingerprint_format"
+      ],
+      "clean_text_stale": false,
+      "indexing_state": {
+        "reason_code": "extraction_required",
+        "fresh": false,
+        "continue_allowed": false,
+        "stale_components": [
+          "stored_fingerprint_format"
+        ]
+      },
+      "submission": {
+        "blocking": true,
+        "codes": [
+          "processing_time_required",
+          "index_stale"
+        ],
+        "stale_components": [
+          "stored_fingerprint_format"
+        ]
+      },
+      "approval_blockers": {
+        "codes": [
+          "index_not_fresh"
+        ],
+        "components": [
+          "stored_fingerprint_format"
+        ]
+      },
+      "consistent": true
+    },
+    {
+      "document_id": "c8fc41be-decf-4a0d-a6df-0e2084381edf",
+      "title": "SANITARY PERMIT APPLICANT GUIDE",
+      "status": "approved",
+      "doc_category": "applicant_guide",
+      "source_format": "pdf",
+      "extraction": {
+        "revision": null,
+        "extractor_version": null,
+        "confirmed": false
+      },
+      "run": {
+        "id": "3de2c04d-1b98-45a8-aa0b-5657bebcb49c",
+        "status": "completed",
+        "chunker_version": null,
+        "embedding_model": "BAAI/bge-m3",
+        "clean_text_sha256": null
+      },
+      "current_clean_text_sha256": null,
+      "fingerprint": "bfac650dd84af515307852740dbf6514a7d09dd9ccbd00a23e9541cfa3f361bf",
+      "index_fingerprint": "18997bb49c20ef9293bef768bcf7392b2adfd0f9b3f02189fc317bf683aadfe3",
+      "stale": true,
+      "stale_components": [
+        "stored_fingerprint_format"
+      ],
+      "clean_text_stale": false,
+      "indexing_state": {
+        "reason_code": "extraction_required",
+        "fresh": false,
+        "continue_allowed": false,
+        "stale_components": [
+          "stored_fingerprint_format"
+        ]
+      },
+      "submission": {
+        "blocking": true,
+        "codes": [
+          "index_stale"
+        ],
+        "stale_components": [
+          "stored_fingerprint_format"
+        ]
+      },
+      "approval_blockers": {
+        "codes": [
+          "index_not_fresh"
+        ],
+        "components": [
+          "stored_fingerprint_format"
+        ]
+      },
+      "consistent": true
+    }
+  ],
+  "inconsistent": 0
+}

@@ -1,0 +1,55 @@
+                raise SourceProblem(
+                    422,
+                    "extraction_not_confirmed",
+                    "Confirm the extraction quality before continuing.",
+                )
+        if extraction.get("ocr_used") and not extraction.get("ocr_verified_at"):
+            raise SourceProblem(422, "ocr_not_verified", ERROR_MESSAGES["ocr_not_verified"])
+        if int(payload.from_step or 0) == 4:
+            chunks = repository_admin.get_document_chunks(str(document["id"]))
+            index_run = repository_admin.get_latest_index_run(str(document["id"]))
+            if (
+                not chunks
+                or index_run is None
+                or str(index_run.get("status") or "") != "completed"
+            ):
+                raise SourceProblem(
+                    422,
+                    "index_not_ready",
+                    "Finish indexing before continuing to review.",
+                )
+            clean = repository_admin.get_document_clean_text(str(document["id"])) or {}
+            freshness = evaluate_index_freshness(
+                document,
+                chunks,
+                extraction=extraction,
+                index_run=index_run,
+                clean_text_sha256=str(clean.get("text_sha256") or "") or None,
+            )
+            if freshness["stale"]:
+                raise SourceProblem(
+                    422,
+                    "index_not_ready",
+                    "The source changed after indexing. Re-run indexing before continuing.",
+                )
+            integrity = index_run.get("integrity")
+            if isinstance(integrity, dict) and integrity and not integrity.get("ok", True):
+                failed = ", ".join(str(key) for key in integrity.get("failed") or [])
+                raise SourceProblem(
+                    422,
+                    "integrity_failed",
+                    "Index integrity checks failed" + (f": {failed}." if failed else "."),
+                )
+        step = max(int(document.get("wizard_step") or 1), payload.from_step + 1)
+        # Avoid bumping updated_at when already at/ past this step. The optimistic
+        # lock protects metadata/content edits; navigation is not a content change.
+        if int(document.get("wizard_step") or 1) >= step:
+            updated = document
+        else:
+            updated = repository_admin.update_source_document(
+                str(document["id"]), {"wizard_step": step}
+            )
+        return {"wizard_step": step, "max_step": min(5, step), "updated_at": (updated or document).get("updated_at")}
+    except SourceProblem as problem:
+        raise _problem_exception(problem)
+

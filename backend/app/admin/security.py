@@ -33,6 +33,8 @@ SOURCE_UPLOAD_WINDOW_SECONDS = 60 * 60
 SOURCE_UPLOAD_MAX_REQUESTS = 30
 SOURCE_URL_WINDOW_SECONDS = 10 * 60
 SOURCE_URL_MAX_REQUESTS = 30
+SOURCE_CREATE_WINDOW_SECONDS = 60 * 60
+SOURCE_CREATE_MAX_REQUESTS = 10
 INDEX_WINDOW_SECONDS = 60 * 60
 INDEX_MAX_REQUESTS = 20
 PAGE_RENDER_WINDOW_SECONDS = 60 * 60
@@ -56,6 +58,7 @@ _jti_denylist: dict[str, float] = {}
 _profile_cache: dict[str, tuple[float, dict]] = {}
 _source_upload_requests: defaultdict[str, deque[float]] = defaultdict(deque)
 _source_url_requests: defaultdict[str, deque[float]] = defaultdict(deque)
+_source_create_requests: defaultdict[str, deque[float]] = defaultdict(deque)
 _index_requests: defaultdict[str, deque[float]] = defaultdict(deque)
 _page_render_requests: defaultdict[str, deque[float]] = defaultdict(deque)
 _decision_requests: defaultdict[str, deque[float]] = defaultdict(deque)
@@ -102,6 +105,10 @@ def enforce_source_rate_limit(admin: dict, kind: str) -> None:
         buckets = _source_url_requests
         window = SOURCE_URL_WINDOW_SECONDS
         maximum = SOURCE_URL_MAX_REQUESTS
+    elif kind == "source_create":
+        buckets = _source_create_requests
+        window = SOURCE_CREATE_WINDOW_SECONDS
+        maximum = SOURCE_CREATE_MAX_REQUESTS
     else:
         return
     key = str(admin.get("user_id") or "anonymous")
@@ -199,6 +206,7 @@ def reset_admin_security_state() -> None:
         _profile_cache.clear()
         _source_upload_requests.clear()
         _source_url_requests.clear()
+        _source_create_requests.clear()
         _index_requests.clear()
         _page_render_requests.clear()
         _decision_requests.clear()

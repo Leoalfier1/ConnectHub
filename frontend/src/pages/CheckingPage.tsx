@@ -21,6 +21,8 @@ import {
   readClientRequestId,
   readPendingQuestion,
   savePendingQuestion,
+  saveThreadId,
+  saveThreadJobId,
   saveUnsupportedState,
 } from '../utils/storage';
 import { STEP_KEYS, STEP_LABEL_KEYS } from '../utils/jobSteps';
@@ -74,10 +76,17 @@ export default function CheckingPage() {
       return;
     }
     const timer = window.setTimeout(() => {
+      const threadId = status?.thread_id;
+      if (threadId) {
+        saveThreadId(threadId);
+        saveThreadJobId(jobId);
+        navigate(`/chat/${encodeURIComponent(threadId)}`, { replace: true });
+        return;
+      }
       navigate(`/answer/${jobId}`, { replace: true });
     }, NAVIGATION_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [jobId, navigate, status?.status]);
+  }, [jobId, navigate, status?.status, status?.thread_id]);
 
   const goBack = async () => {
     try {
@@ -104,6 +113,10 @@ export default function CheckingPage() {
         saveUnsupportedState(unsupportedState);
         navigate('/unsupported', { replace: true, state: unsupportedState });
         return;
+      }
+      if (response.thread_id) {
+        saveThreadId(response.thread_id);
+        saveThreadJobId(response.job_id);
       }
       savePendingQuestion(response.job_id, question);
       navigate(`/checking/${response.job_id}`, { replace: true, state: { question } });

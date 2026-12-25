@@ -9,6 +9,8 @@ import {
   readClientRequestId,
   saveClientRequestId,
   saveLastQuestion,
+  saveThreadId,
+  saveThreadJobId,
   saveUnsupportedState,
 } from '../utils/storage';
 import { useOnlineStatus } from './useOnlineStatus';
@@ -19,11 +21,17 @@ type AnnouncementKey =
   | 'restoredAnnouncement'
   | 'offlineNowAnnouncement';
 
-type StatusKey = 'offlineRetry' | 'serverRetry' | 'restored' | 'offlineNow';
+type StatusKey =
+  | 'offlineRetry'
+  | 'serverRetry'
+  | 'serverErrorRetry'
+  | 'restored'
+  | 'offlineNow';
 
 const STATUS_KEYS = {
   offlineRetry: 'offlineStill',
   serverRetry: 'serverStill',
+  serverErrorRetry: 'errorServerSide',
   restored: 'connectionRestored',
   offlineNow: 'offlineNow',
 } as const;
@@ -90,7 +98,7 @@ export function useRetryConnection({
 
     const connected = await pingServer();
     if (!connected) {
-      setStatusKey('serverRetry');
+      setStatusKey('offlineRetry');
       busyRef.current = false;
       setIsBusy(false);
       return;
@@ -101,6 +109,10 @@ export function useRetryConnection({
         try {
           const job = await api.getJobStatus(jobId);
           if (job.status === 'running' || job.status === 'completed') {
+            if (job.thread_id) {
+              saveThreadId(job.thread_id);
+              saveThreadJobId(jobId);
+            }
             navigate(`/checking/${jobId}`, {
               replace: true,
               state: { question: job.question || question, clientRequestId: readClientRequestId() },
@@ -112,7 +124,9 @@ export function useRetryConnection({
             throw reason;
           }
         }
-        saveClientRequestId(createClientRequestId());
+        if (!readClientRequestId()) {
+          saveClientRequestId(createClientRequestId());
+        }
       } else if (!readClientRequestId()) {
         saveClientRequestId(createClientRequestId());
       }
@@ -141,6 +155,10 @@ export function useRetryConnection({
           navigate('/unsupported', { replace: true, state: unsupportedState });
           return;
         }
+        if (response.thread_id) {
+          saveThreadId(response.thread_id);
+          saveThreadJobId(response.job_id);
+        }
         navigate(`/checking/${response.job_id}`, {
           replace: true,
           state: { question, clientRequestId },
@@ -151,13 +169,17 @@ export function useRetryConnection({
       navigate('/', { replace: true });
     } catch (reason) {
       if (reason instanceof ApiError) {
+        if (reason.status >= 500) {
+          setStatusKey('serverErrorRetry');
+          return;
+        }
         navigate('/', {
           replace: true,
           state: { prefill: question, focusInput: true, notice: reason.message },
         });
         return;
       }
-      setStatusKey('serverRetry');
+      setStatusKey('offlineRetry');
     } finally {
       busyRef.current = false;
       setIsBusy(false);

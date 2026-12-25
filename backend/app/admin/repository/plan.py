@@ -9,6 +9,7 @@ BLOCKER_MESSAGES = {
     "embeddings_missing": "Some passages have no vectors. Prepare them again.",
     "stub_embeddings": "Development test vectors cannot be published.",
     "index_not_fresh": "Its passages are out of date. Prepare them again.",
+    "index_integrity": "Its index failed integrity checks. Prepare it again.",
     "conflict_in_batch": "Another approved document for the same service and category is also waiting. Archive or send back one of them.",
 }
 BLOCKER_ORDER = tuple(BLOCKER_MESSAGES)
@@ -74,11 +75,20 @@ def _blockers(
         or str(index_run.get("fingerprint") or "") != current_fingerprint
     ):
         codes.add("index_not_fresh")
-    return [
-        {"code": code, "message": BLOCKER_MESSAGES[code]}
-        for code in BLOCKER_ORDER
-        if code in codes
-    ]
+    integrity = index_run.get("integrity") if index_run is not None else None
+    if isinstance(integrity, dict) and integrity.get("ok") is False:
+        codes.add("index_integrity")
+    blockers = []
+    for code in BLOCKER_ORDER:
+        if code not in codes:
+            continue
+        item = {"code": code, "message": BLOCKER_MESSAGES[code]}
+        if code == "index_not_fresh":
+            components = document.get("stale_components") or []
+            if components:
+                item["components"] = list(components)
+        blockers.append(item)
+    return blockers
 
 
 def _next_label(live_version: dict | None) -> str:

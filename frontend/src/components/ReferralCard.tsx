@@ -1,5 +1,5 @@
 import { useI18n } from '../i18n/I18nProvider';
-import type { Language, Referral } from '../types';
+import type { CompactReferral, Language, Referral } from '../types';
 import { languageLabelKey } from '../utils/answer';
 import ExternalLinkButton from './ExternalLinkButton';
 
@@ -7,16 +7,47 @@ interface ReferralCardProps {
   referral: Referral;
   language: Language;
   fallbackGuidance: string;
+  idPrefix?: string;
+  compactReferral?: CompactReferral | null;
 }
 
-export default function ReferralCard({ referral, language, fallbackGuidance }: ReferralCardProps) {
+export default function ReferralCard({
+  referral,
+  language,
+  fallbackGuidance,
+  idPrefix,
+  compactReferral,
+}: ReferralCardProps) {
   const { t } = useI18n();
   const guidance = referral.guidance[language] ?? fallbackGuidance;
+  const titleId = idPrefix ? `limitation-referral-title-${idPrefix}` : 'limitation-referral-title';
+
+  if (compactReferral) {
+    return (
+      <section className="limitation-referral conversation-compact-referral card-surface p-4" aria-labelledby={titleId}>
+        <h2 id={titleId} className="text-base font-bold text-navy">
+          {t('limitationReferralTitle')}
+        </h2>
+        <p className="main-copy mt-2 font-semibold text-navy">{compactReferral.office_name}</p>
+        {compactReferral.links.length > 0 && (
+          <div className="mt-3 flex flex-wrap gap-3">
+            {compactReferral.links.map((link) => (
+              <ExternalLinkButton
+                key={link.key}
+                href={link.url}
+                label={link.key === 'directory' ? t('limitationDirectoryLink') : t('limitationContactLink')}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
-    <section className="limitation-referral card-surface p-5 md:p-6" aria-labelledby="limitation-referral-title">
+    <section className="limitation-referral card-surface p-5 md:p-6" aria-labelledby={titleId}>
       <div className="flex flex-wrap items-center gap-3">
-        <h2 id="limitation-referral-title" className="text-xl font-bold text-navy">
+        <h2 id={titleId} className="text-xl font-bold text-navy">
           {t('limitationReferralTitle')}
         </h2>
         {referral.is_default && (

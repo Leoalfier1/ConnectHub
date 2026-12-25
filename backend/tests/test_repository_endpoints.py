@@ -208,6 +208,7 @@ def admin_environment(monkeypatch):
         "rpc_result": dict(RPC_RESULT),
         "rpc_error": None,
         "already_applied": False,
+        "existing_request": None,
         "audit": [],
         "cache_clears": [],
         "real_clear": repository.clear_repository_caches,
@@ -257,6 +258,8 @@ def admin_environment(monkeypatch):
         "get_repository_plan_documents",
         lambda: ([dict(item) for item in state["candidates"]], [dict(item) for item in state["published"]]),
     )
+    monkeypatch.setattr(repository_admin, "get_source_extraction", lambda document_id: None)
+    monkeypatch.setattr(repository_admin, "get_document_clean_text", lambda document_id: None)
     monkeypatch.setattr(
         repository_admin,
         "get_repository_chunks",
@@ -282,6 +285,15 @@ def admin_environment(monkeypatch):
             else None
         ),
     )
+    monkeypatch.setattr(
+        repository_admin,
+        "get_repository_version_by_request_id",
+        lambda request_id: (
+            dict(state["version_detail"])
+            if state["existing_request"] == request_id
+            else None
+        ),
+    )
     monkeypatch.setattr(repository_admin, "call_admin_publish_repository", fake_rpc)
     monkeypatch.setattr(repository_admin, "repository_has_sample_data", lambda: True)
     monkeypatch.setattr(
@@ -289,7 +301,18 @@ def admin_environment(monkeypatch):
         "get_admin_document_detail",
         lambda document_id: dict(state["document_detail"]) if document_id == NEW_ID else None,
     )
-    monkeypatch.setattr(service, "document_fingerprint", lambda document, chunks: "fp-v1")
+    monkeypatch.setattr(
+        service,
+        "evaluate_index_freshness",
+        lambda document, chunks, **kwargs: {
+            "fingerprint": "fp-v1",
+            "index_fingerprint": "fp-v1",
+            "fresh": True,
+            "stale": False,
+            "stale_components": [],
+            "clean_text_stale": False,
+        },
+    )
     monkeypatch.setattr(
         repository_router,
         "write_audit",
@@ -465,6 +488,24 @@ def test_publish_retries_are_idempotent(client, state):
     assert len(state["rpc_calls"]) == 1
 
 
+def test_publish_retry_after_success_skips_plan_and_rpc(client, state):
+    login(client)
+    state["existing_request"] = REQUEST_ID
+    state["candidates"] = []
+    response = client.post(
+        "/api/admin/repository/publish",
+        json=publish_payload("token", REQUEST_ID),
+        headers=CSRF,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["already_applied"] is True
+    assert body["version"]["label"] == "v2.3"
+    assert state["rpc_calls"] == []
+    assert state["cache_clears"] == []
+    assert [entry["action"] for entry in state["audit"] if entry["action"] != "login"] == []
+
+
 def test_publish_rejects_stale_token(client):
     login(client)
     response = client.post(
@@ -474,6 +515,23 @@ def test_publish_rejects_stale_token(client):
     )
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "plan_changed"
+
+
+def test_publish_surfaces_blocked_plan_reason(client, state):
+    state["runs"][NEW_ID]["integrity"] = {"ok": False, "checks": []}
+    login(client)
+    token = overview_token(client)
+    response = client.post(
+        "/api/admin/repository/publish",
+        json=publish_payload(token),
+        headers=CSRF,
+    )
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "index_integrity"
+    assert "integrity" in detail["message"].lower()
+    assert state["rpc_calls"] == []
+    assert state["cache_clears"] == []
 
 
 def test_publish_rejects_empty_plan(client, state):

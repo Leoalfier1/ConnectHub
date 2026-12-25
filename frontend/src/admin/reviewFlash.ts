@@ -45,7 +45,7 @@ export function consumeReviewFlash(): ReviewFlash | null {
 export function approvedReviewFlash(): ReviewFlash {
   return {
     message: adminStrings.reviewQueuePage.flashApproved,
-    linkTo: '/admin/documents?status=approved',
+    linkTo: '/admin/knowledge-base',
     linkLabel: adminStrings.reviewQueuePage.flashApprovedLink,
   };
 }

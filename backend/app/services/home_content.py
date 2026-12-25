@@ -1,5 +1,11 @@
 from app.services.constants import MAX_QUESTION_LENGTH
 
+SERVICE_TOPICS = [
+    {"id": "sanitary-permit", "title": "Sanitary permit"},
+    {"id": "business-permit", "title": "Business permit"},
+    {"id": "pwd-id", "title": "PWD ID"},
+]
+
 SUGGESTED_QUESTIONS = {
     "en": [
         {"id": "business-permit-requirements", "text": "Business permit requirements"},
@@ -22,6 +28,10 @@ SUGGESTED_QUESTIONS = {
 def get_suggested_questions(language: str) -> list[dict[str, str]]:
     questions = SUGGESTED_QUESTIONS.get(language, SUGGESTED_QUESTIONS["en"])
     return [dict(question) for question in questions]
+
+
+def get_service_topics() -> list[dict[str, str]]:
+    return [dict(topic) for topic in SERVICE_TOPICS]
 
 
 def get_max_question_length() -> int:

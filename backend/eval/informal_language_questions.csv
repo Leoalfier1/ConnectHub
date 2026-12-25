@@ -1,0 +1,31 @@
+id,question,expected_language
+informal-ceb-01,pilay bayad mmo kuha og sanitary permit?,ceb
+informal-ceb-02,aha ko need mo punta?,ceb
+informal-ceb-03,asa ko moadto?,ceb
+informal-ceb-04,unsa kadugay ang permit?,ceb
+informal-ceb-05,kinahanglan ko unsa documents?,ceb
+informal-ceb-06,diin ang opisina?,ceb
+informal-ceb-07,pwede ba ko moadto karon?,ceb
+informal-ceb-08,ngano dili ma approved?,ceb
+informal-ceb-09,kumusta ang bayad sa permit?,ceb
+informal-ceb-10,asa mangita og clearance?,ceb
+informal-fil-01,magkano po ang sanitary permit?,fil
+informal-fil-02,saan po ako pupunta?,fil
+informal-fil-03,gaano katagal ang permit?,fil
+informal-fil-04,ano ang kailangan dalhin?,fil
+informal-fil-05,kailangan ko ba ng ID?,fil
+informal-fil-06,saan ang tanggapan?,fil
+informal-fil-07,pwede ba magbayad ngayon?,fil
+informal-fil-08,magkano po bayad?,fil
+informal-fil-09,paano po kumuha ng permit?,fil
+informal-fil-10,sino ang qualified?,fil
+informal-en-01,how much is the sanitary permit?,en
+informal-en-02,sanitary permit fee,en
+informal-en-03,where do I go?,en
+informal-en-04,how long does it take?,en
+informal-en-05,what do I need to bring?,en
+informal-en-06,what are the conditions?,en
+informal-en-07,can I pay online?,en
+informal-en-08,how much and how long?,en
+informal-en-09,where is the office?,en
+informal-en-10,what documents are needed?,en

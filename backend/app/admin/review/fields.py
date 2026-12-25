@@ -1,5 +1,6 @@
 from app.admin.indexing.config import city_location
 from app.admin.review.fingerprint import normalize_text
+from app.admin.sources.field_extract import is_placeholder
 
 
 FIELD_DEFINITIONS = (
@@ -95,6 +96,45 @@ def build_review_fields(document: dict, chunks: list[dict], stored_fields: list[
     return items
 
 
+def build_decision_fields(
+    document: dict,
+    chunks: list[dict],
+    stored_fields: list[dict],
+    submitted_fields: list[dict] | None,
+) -> list[dict]:
+    review_items = {
+        str(item.get("key") or ""): item
+        for item in build_review_fields(document, chunks, stored_fields)
+    }
+    submitted: dict[str, dict] = {}
+    for raw in submitted_fields or []:
+        if not isinstance(raw, dict):
+            continue
+        key = str(raw.get("field_key") or "").strip()
+        if key in FIELD_KEYS:
+            submitted[key] = raw
+
+    decision_fields: list[dict] = []
+    for definition in FIELD_DEFINITIONS:
+        key = str(definition["key"])
+        override = submitted.get(key)
+        base = review_items.get(key) or {}
+        source = override if override is not None else base
+        value = source.get("value") if "value" in source else base.get("value")
+        if not _value_text(value):
+            continue
+        decision_fields.append(
+            {
+                "field_key": key,
+                "value": value,
+                "evidence_chunk_id": source.get("evidence_chunk_id")
+                if "evidence_chunk_id" in source
+                else base.get("evidence_chunk_id"),
+            }
+        )
+    return decision_fields
+
+
 def normalize_decision_fields(
     raw_fields: list[dict] | None,
     chunks: list[dict],
@@ -118,13 +158,22 @@ def normalize_decision_fields(
         if key == "requirements":
             if isinstance(value, str):
                 value = [item.strip() for item in value.replace("\n", ";").split(";") if item.strip()]
-            if not isinstance(value, list) or not any(normalize_text(item) for item in value):
+            if not isinstance(value, list):
                 raise FieldProblem("Add at least one requirement.", key)
-            value = [normalize_text(item)[:200] for item in value if normalize_text(item)][:30]
+            cleaned = [
+                normalize_text(item)
+                for item in value
+                if normalize_text(item) and not is_placeholder(item)
+            ]
+            if not cleaned:
+                raise FieldProblem("Add at least one requirement.", key)
+            value = [item[:200] for item in cleaned][:30]
         elif key == "office":
             if isinstance(value, str):
                 value = {"name": normalize_text(value), "location": city_location()}
             if not isinstance(value, dict) or not normalize_text(value.get("name")):
+                raise FieldProblem("Add the office name.", key)
+            if is_placeholder(value.get("name")):
                 raise FieldProblem("Add the office name.", key)
             value = {
                 "name": normalize_text(value.get("name"))[:200],
@@ -135,13 +184,15 @@ def normalize_decision_fields(
                 value = {"amount": normalize_text(value), "note": ""}
             if not isinstance(value, dict) or not normalize_text(value.get("amount")):
                 raise FieldProblem("Add the fee amount.", key)
+            if is_placeholder(value.get("amount")):
+                raise FieldProblem("Add the fee amount.", key)
             value = {
                 "amount": normalize_text(value.get("amount"))[:200],
                 "note": normalize_text(value.get("note"))[:200],
             }
         else:
             text = normalize_text(value)
-            if not text:
+            if not text or is_placeholder(text):
                 raise FieldProblem("This field cannot be empty.", key)
             value = text[:1000]
         evidence_id = str(raw.get("evidence_chunk_id") or "").strip() or None

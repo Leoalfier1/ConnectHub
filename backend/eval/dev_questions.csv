@@ -1,0 +1,25 @@
+id,question,language,expected_service,expected_decision
+ceb-01,Unsa ang requirements sa business permit?,ceb,Business Permit (New Application),answer
+ceb-02,Pila ang bayad sa pag-renew sa PWD ID?,ceb,PWD ID Renewal,abstain
+ceb-03,Asa ang opisina sa city hall?,ceb,,abstain
+ceb-04,Unsaon pagkuha ug birth certificate?,ceb,,abstain
+ceb-05,Kinahanglan ba ang valid ID?,ceb,,abstain
+ceb-06,Naa ba kay pormularyo alang sa permit?,ceb,Business Permit (New Application),answer
+ceb-07,Nako na ang bayad unsa sunod?,ceb,,abstain
+ceb-08,Unsa ang mga kinahanglanon sa demo missing?,ceb,Demo: Missing Field,abstain
+fil-01,Ano ang requirements sa business permit?,fil,Business Permit (New Application),answer
+fil-02,Paano mag-apply ng PWD ID?,fil,PWD ID Renewal,abstain
+fil-03,Magkano ang bayad sa permit?,fil,Business Permit (New Application),answer
+fil-04,Saan ang opisina ng city hall?,fil,,abstain
+fil-05,Kailangan ba ang valid ID?,fil,,abstain
+fil-06,Ako ay mag-aapply bukas.,fil,,abstain
+fil-07,Ano ang mga kailangan para sa certificate?,fil,,abstain
+fil-08,Saan maikukuha ang form?,fil,,abstain
+en-01,What are the requirements for a business permit?,en,Business Permit (New Application),answer
+en-02,How much is the fee for a PWD ID?,en,PWD ID Renewal,abstain
+en-03,Where is the city hall office?,en,,abstain
+en-04,How do I apply for a birth certificate?,en,,abstain
+en-05,Do I need a valid ID?,en,,abstain
+en-06,Please help me with the application form.,en,,abstain
+en-07,I already paid the fee what next?,en,,abstain
+en-08,What documents should I bring?,en,,abstain

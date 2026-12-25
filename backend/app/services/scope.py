@@ -1,7 +1,7 @@
 import re
 
 from app.services.constants import Language
-from app.services.topic import detect_requested_topics, normalize
+from app.services.topic import detect_rule_topics, normalize
 
 # TODO: Replace with LLM-based scope classification when the SAREC mapping is built.
 
@@ -133,7 +133,8 @@ def _has_in_scope_signal(
 ) -> bool:
     if _matches_any(normalized, tokens, service_keywords):
         return True
-    if detect_requested_topics(question, language):
+    topic_question = re.sub(r"\bneed\b", " ", question, flags=re.IGNORECASE)
+    if detect_rule_topics(topic_question, language):
         return True
     return _matches_any(normalized, tokens, GOVERNMENT_NOUNS)
 

@@ -1,7 +1,11 @@
 import copy
 import logging
+import threading
 import time
 from datetime import date, datetime, timezone
+from typing import Callable, TypeVar
+
+import httpx
 
 from app.db import supabase
 
@@ -21,8 +25,64 @@ CHUNK_COLUMNS = "id, document_id, section, content, position"
 FIELD_COLUMNS = "id, document_id, service_id, field_key, value, evidence_chunk_id"
 SERVICE_KEYWORDS_CACHE_SECONDS = 60
 SOURCE_PREVIEW_CACHE_SECONDS = 60
+SERVICE_DOCUMENTS_CACHE_SECONDS = 60
+SERVICE_FIELDS_CACHE_SECONDS = 60
 _service_keywords_cache: tuple[float, tuple[str, ...]] | None = None
 _source_preview_cache: dict[tuple[str, str], tuple[float, dict]] = {}
+_service_documents_cache: dict[str, tuple[float, list[dict]]] = {}
+_service_fields_cache: dict[str, tuple[float, dict[str, list[dict]]]] = {}
+
+_T = TypeVar("_T")
+_RETRY_DELAYS = (0.3, 0.9)
+_retry_lock = threading.Lock()
+_retry_count = 0
+_retry_delay_ms = 0.0
+_RETRYABLE_EXCEPTIONS = (
+    httpx.WriteError,
+    httpx.ReadError,
+    httpx.ConnectError,
+    httpx.RemoteProtocolError,
+    httpx.TimeoutException,
+)
+
+
+class RepositoryReadError(Exception):
+    def __init__(self, operation: str, cause_type: str) -> None:
+        super().__init__(operation)
+        self.operation = operation
+        self.cause_type = cause_type
+
+
+def reset_retry_stats() -> None:
+    global _retry_count, _retry_delay_ms
+    with _retry_lock:
+        _retry_count = 0
+        _retry_delay_ms = 0.0
+
+
+def retry_stats() -> tuple[int, float]:
+    with _retry_lock:
+        return _retry_count, _retry_delay_ms
+
+
+def _execute_read(operation: str, build: Callable[[], object]) -> object:
+    global _retry_count, _retry_delay_ms
+    for attempt in range(len(_RETRY_DELAYS) + 1):
+        try:
+            return build().execute()
+        except _RETRYABLE_EXCEPTIONS as exc:
+            if attempt < len(_RETRY_DELAYS):
+                with _retry_lock:
+                    _retry_count += 1
+                    _retry_delay_ms += _RETRY_DELAYS[attempt] * 1000
+                time.sleep(_RETRY_DELAYS[attempt])
+                continue
+            logger.warning("%s failed: %s", operation, type(exc).__name__)
+            raise RepositoryReadError(operation, type(exc).__name__) from None
+        except Exception as exc:
+            logger.warning("%s failed: %s", operation, type(exc).__name__)
+            raise RepositoryReadError(operation, type(exc).__name__) from None
+    raise RepositoryReadError(operation, "unknown")
 
 
 def _date_string(value: object) -> str | None:
@@ -68,17 +128,40 @@ def _text(value: object) -> str | None:
 
 def get_services() -> list[dict]:
     try:
-        response = supabase.table("services").select(SERVICE_COLUMNS).execute()
+        response = _execute_read(
+            "service lookup",
+            lambda: supabase.table("services").select(SERVICE_COLUMNS),
+        )
         return list(response.data or [])
-    except Exception:
-        logger.exception("Service lookup failed")
+    except RepositoryReadError:
         return []
+
+
+def _copy_rows(rows: object) -> list[dict]:
+    return [copy.deepcopy(row) for row in (rows or []) if isinstance(row, dict)]
+
+
+def clear_service_evidence_cache(service_id: str | None = None) -> None:
+    if service_id is None:
+        _service_documents_cache.clear()
+        _service_fields_cache.clear()
+        return
+    key = str(service_id)
+    _service_documents_cache.pop(key, None)
+    _service_fields_cache.pop(key, None)
+
+
+def clear_document_preview_cache(document_id: str) -> None:
+    key = str(document_id)
+    for preview_key in [item for item in _source_preview_cache if item[0] == key]:
+        _source_preview_cache.pop(preview_key, None)
 
 
 def clear_repository_caches() -> None:
     global _service_keywords_cache
     _service_keywords_cache = None
     _source_preview_cache.clear()
+    clear_service_evidence_cache()
 
 
 def get_service_keywords_cached() -> list[str]:
@@ -113,32 +196,41 @@ def get_service_keywords_cached() -> list[str]:
 
 def get_service_by_id(service_id: str) -> dict | None:
     try:
-        response = (
-            supabase.table("services")
+        response = _execute_read(
+            "service lookup",
+            lambda: supabase.table("services")
             .select(SERVICE_COLUMNS)
             .eq("id", service_id)
-            .limit(1)
-            .execute()
+            .limit(1),
         )
         rows = response.data or []
         return rows[0] if rows else None
-    except Exception:
-        logger.exception("Service lookup failed for %s", service_id)
+    except RepositoryReadError:
         return None
 
 
-def get_documents_for_service(service_id: str) -> list[dict]:
+def _load_documents_for_service(service_id: str) -> list[dict]:
     try:
-        response = (
-            supabase.table("documents")
+        response = _execute_read(
+            "document lookup",
+            lambda: supabase.table("documents")
             .select(DOCUMENT_COLUMNS)
-            .eq("service_id", service_id)
-            .execute()
+            .eq("service_id", service_id),
         )
-        return list(response.data or [])
-    except Exception:
-        logger.exception("Document lookup failed for service %s", service_id)
+        return _copy_rows(response.data)
+    except RepositoryReadError:
         return []
+
+
+def get_documents_for_service(service_id: str) -> list[dict]:
+    key = str(service_id)
+    now = time.monotonic()
+    cached = _service_documents_cache.get(key)
+    if cached is not None and now - cached[0] < SERVICE_DOCUMENTS_CACHE_SECONDS:
+        return _copy_rows(cached[1])
+    documents = _load_documents_for_service(key)
+    _service_documents_cache[key] = (now, documents)
+    return _copy_rows(documents)
 
 
 def _is_published(document: dict) -> bool:
@@ -155,58 +247,162 @@ def is_public_document(document: dict) -> bool:
 
 def get_approved_documents_for_service(service_id: str) -> list[dict]:
     documents = get_documents_for_service(service_id)
-    return [document for document in documents if is_public_document(document)]
+    return [copy.deepcopy(document) for document in documents if is_public_document(document)]
+
+
+def _group_rows_by_document(rows: object) -> dict[str, list[dict]]:
+    grouped: dict[str, list[dict]] = {}
+    for row in _copy_rows(rows):
+        document_id = str(row.get("document_id") or "")
+        if document_id:
+            grouped.setdefault(document_id, []).append(row)
+    return grouped
 
 
 def get_document_fields(document_id: str) -> list[dict]:
     try:
-        response = (
-            supabase.table("document_fields")
+        response = _execute_read(
+            "field lookup",
+            lambda: supabase.table("document_fields")
             .select(FIELD_COLUMNS)
-            .eq("document_id", document_id)
-            .execute()
+            .eq("document_id", document_id),
         )
-        return list(response.data or [])
-    except Exception:
-        logger.exception("Field lookup failed for document %s", document_id)
+        return _copy_rows(response.data)
+    except RepositoryReadError:
         return []
+
+
+def _load_service_fields(service_id: str) -> dict[str, list[dict]]:
+    try:
+        response = _execute_read(
+            "field lookup",
+            lambda: supabase.table("document_fields")
+            .select(FIELD_COLUMNS)
+            .eq("service_id", service_id),
+        )
+        return _group_rows_by_document(response.data)
+    except RepositoryReadError:
+        return {}
+
+
+def get_document_fields_for_documents(
+    document_ids: object,
+    service_id: str | None = None,
+) -> dict[str, list[dict]]:
+    ids = [str(document_id) for document_id in (document_ids or []) if str(document_id).strip()]
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {}
+
+    grouped: dict[str, list[dict]] = {}
+    if service_id:
+        key = str(service_id)
+        now = time.monotonic()
+        cached = _service_fields_cache.get(key)
+        if cached is not None and now - cached[0] < SERVICE_FIELDS_CACHE_SECONDS:
+            grouped = cached[1]
+        else:
+            grouped = _load_service_fields(key)
+            _service_fields_cache[key] = (now, grouped)
+    else:
+        try:
+            response = _execute_read(
+                "field lookup",
+                lambda: supabase.table("document_fields")
+                .select(FIELD_COLUMNS)
+                .in_("document_id", ids),
+            )
+            grouped = _group_rows_by_document(response.data)
+        except RepositoryReadError:
+            grouped = {}
+
+    return {document_id: _copy_rows(grouped.get(document_id) or []) for document_id in ids}
 
 
 def get_chunks_for_document(document_id: str) -> list[dict]:
+    return get_chunks_for_documents([document_id]).get(str(document_id), [])
+
+
+def get_chunks_for_documents(document_ids: object) -> dict[str, list[dict]]:
+    ids = [str(document_id) for document_id in (document_ids or []) if str(document_id).strip()]
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {}
     try:
-        response = (
-            supabase.table("chunks")
+        response = _execute_read(
+            "chunk lookup",
+            lambda: supabase.table("chunks")
             .select(CHUNK_COLUMNS)
-            .eq("document_id", document_id)
-            .order("position", desc=False)
-            .execute()
+            .in_("document_id", ids)
+            .order("position", desc=False),
         )
-        return list(response.data or [])
-    except Exception:
-        logger.exception("Chunk lookup failed for document %s", document_id)
+        return _group_rows_by_document(response.data)
+    except RepositoryReadError:
+        return {document_id: [] for document_id in ids}
+
+
+def search_field_chunks(
+    service_id: str,
+    query_vector: list[float],
+    top_k: int,
+    today: date | None = None,
+) -> list[dict]:
+    if not service_id or not query_vector:
         return []
+    response = _execute_read(
+        "field chunk search",
+        lambda: supabase.rpc(
+            "match_field_chunks",
+            {
+                "query_embedding": list(query_vector),
+                "match_count": max(1, int(top_k)),
+                "filter_service": str(service_id),
+                "p_today": _date_string(today or datetime.now(timezone.utc).date()),
+            },
+        ),
+    )
+    return list(response.data or [])
 
 
 def count_approved_chunks(service_id: str) -> int:
-    total = 0
-    for document in get_approved_documents_for_service(service_id):
-        total += len(get_chunks_for_document(str(document["id"])))
-    return total
+    document_ids = [str(document["id"]) for document in get_approved_documents_for_service(service_id)]
+    chunks = get_chunks_for_documents(document_ids)
+    return sum(len(rows) for rows in chunks.values())
+
+
+def count_embedded_chunks_for_service(service_id: str) -> int | None:
+    document_ids = [
+        str(document["id"])
+        for document in get_approved_documents_for_service(service_id)
+        if document.get("id")
+    ]
+    if not document_ids:
+        return 0
+    try:
+        response = _execute_read(
+            "embedded chunk lookup",
+            lambda: supabase.table("chunks")
+            .select("id")
+            .in_("document_id", document_ids)
+            .not_.is_("embedding", None),
+        )
+    except RepositoryReadError:
+        return None
+    return len(response.data or [])
 
 
 def get_document_by_id(document_id: str) -> dict | None:
     try:
-        response = (
-            supabase.table("documents")
+        response = _execute_read(
+            "document lookup",
+            lambda: supabase.table("documents")
             .select(DOCUMENT_COLUMNS)
             .eq("id", document_id)
-            .limit(1)
-            .execute()
+            .limit(1),
         )
         rows = response.data or []
         return rows[0] if rows else None
-    except Exception:
-        logger.exception("Document lookup failed for %s", document_id)
+    except RepositoryReadError:
         return None
 
 

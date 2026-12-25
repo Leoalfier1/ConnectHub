@@ -193,6 +193,7 @@ declare
   v_services_with_documents bigint;
   v_pending bigint;
   v_approved bigint;
+  v_approved_not_published bigint;
   v_recently_updated bigint;
   v_answered bigint;
   v_limitations bigint;
@@ -229,6 +230,11 @@ begin
   from public.documents
   where status = 'approved';
 
+  select count(*) into v_approved_not_published
+  from public.documents
+  where status = 'approved'
+    and published_at is null;
+
   select count(*) into v_recently_updated
   from public.documents
   where updated_at >= now() - make_interval(days => v_days);
@@ -261,6 +267,7 @@ begin
     'services_with_documents', v_services_with_documents,
     'pending', v_pending,
     'approved', v_approved,
+    'approved_not_published', v_approved_not_published,
     'recently_updated', v_recently_updated,
     'answered', v_answered,
     'limitations', v_limitations,

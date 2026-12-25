@@ -8,6 +8,7 @@ import { PreferencesProvider, usePreferences } from './context/PreferencesContex
 import { I18nProvider } from './i18n/I18nProvider';
 import AnswerPage from './pages/AnswerPage';
 import CheckingPage from './pages/CheckingPage';
+import ConversationPage from './pages/ConversationPage';
 import HomePage from './pages/HomePage';
 import NotFoundPage from './pages/NotFoundPage';
 import OfflinePage from './pages/OfflinePage';
@@ -22,11 +23,17 @@ const ReviewDetailPage = lazy(() => import('./admin/pages/ReviewDetailPage'));
 const ReviewQueuePage = lazy(() => import('./admin/pages/ReviewQueuePage'));
 const UploadWizardPage = lazy(() => import('./admin/pages/UploadWizardPage'));
 
+const DevChatPreview = import.meta.env.DEV
+  ? lazy(() => import('./pages/DevChatPreviewPage'))
+  : null;
 const DevCheckingPreview = import.meta.env.DEV
   ? lazy(() => import('./pages/DevCheckingPreview'))
   : null;
 const DevDialogPreview = import.meta.env.DEV
   ? lazy(() => import('./pages/DevDialogPreview'))
+  : null;
+const DevIndexingPreview = import.meta.env.DEV
+  ? lazy(() => import('./pages/DevIndexingPreview'))
   : null;
 
 function I18nProviders({ children }: { children: ReactNode }) {
@@ -50,8 +57,19 @@ export default function App() {
                 <Route path="/checking/:jobId" element={<CheckingPage />} />
                 <Route path="/answer" element={<Navigate to="/" replace />} />
                 <Route path="/answer/:jobId" element={<AnswerPage />} />
+                <Route path="/chat/:threadId" element={<ConversationPage />} />
                 <Route path="/offline" element={<OfflinePage />} />
                 <Route path="/unsupported" element={<UnsupportedPage />} />
+                {DevChatPreview && (
+                  <Route
+                    path="/dev/chat-preview"
+                    element={
+                      <Suspense fallback={null}>
+                        <DevChatPreview />
+                      </Suspense>
+                    }
+                  />
+                )}
                 {DevCheckingPreview && (
                   <Route
                     path="/dev/checking-preview"
@@ -68,6 +86,16 @@ export default function App() {
                     element={
                       <Suspense fallback={null}>
                         <DevDialogPreview />
+                      </Suspense>
+                    }
+                  />
+                )}
+                {DevIndexingPreview && (
+                  <Route
+                    path="/dev/indexing-preview"
+                    element={
+                      <Suspense fallback={null}>
+                        <DevIndexingPreview />
                       </Suspense>
                     }
                   />

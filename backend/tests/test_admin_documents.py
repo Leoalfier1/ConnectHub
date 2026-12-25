@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.admin import repository_admin, security
 from app.main import app
+from app.sarec import retrieval
 from app.services import jobs, pipeline, repository
 
 REAL_GET_DASHBOARD_STATS = repository_admin.get_dashboard_stats
@@ -21,12 +22,17 @@ DOC_ID = "22222222-2222-2222-2222-222222222222"
 SERVICE_ID = "33333333-3333-3333-3333-333333333333"
 OTHER_SERVICE_ID = "44444444-4444-4444-4444-444444444444"
 UPDATED_AT = "2026-11-18T09:00:00+00:00"
+DEMO_PASSAGE = (
+    "Official requirements, office, fees, processing_time, conditions. "
+    "Licensing office. PHP 500 free. 3 days. Bring original and photocopy."
+)
 
 STATS = {
     "total_documents": 128,
     "services_with_documents": 12,
     "pending": 8,
     "approved": 112,
+    "approved_not_published": 7,
     "recently_updated": 14,
     "answered": 842,
     "limitations": 158,
@@ -253,6 +259,7 @@ def test_dashboard_returns_stats_coverage_and_recent_activity(client):
         "services_with_documents": 12,
         "pending": 8,
         "approved": 112,
+        "approved_not_published": 7,
         "recently_updated": 14,
         "recent_days": 30,
     }
@@ -283,6 +290,40 @@ def test_get_dashboard_stats_handles_jsonb_object(monkeypatch):
 
     monkeypatch.setattr(repository_admin, "supabase", SupabaseStub())
     assert REAL_GET_DASHBOARD_STATS(30) == STATS
+
+
+def test_dashboard_stats_counts_approved_not_published_from_documents(monkeypatch):
+    class RpcCall:
+        def execute(self):
+            return type("RpcResponse", (), {"data": dict(STATS, approved_not_published=None)})()
+
+    class Query:
+        def select(self, columns):
+            assert columns == "id"
+            return self
+
+        def eq(self, column, value):
+            assert (column, value) == ("status", "approved")
+            return self
+
+        def is_(self, column, value):
+            assert (column, value) == ("published_at", None)
+            return self
+
+        def execute(self):
+            return type("Response", (), {"data": [{"id": "1"}, {"id": "2"}]})()
+
+    class SupabaseStub:
+        def rpc(self, name, params):
+            return RpcCall()
+
+        def table(self, name):
+            assert name == "documents"
+            return Query()
+
+    monkeypatch.setattr(repository_admin, "supabase", SupabaseStub())
+    stats = REAL_GET_DASHBOARD_STATS(30)
+    assert stats["approved_not_published"] == 2
 
 
 def test_admin_middleware_errors_include_cors_headers(client):
@@ -416,7 +457,11 @@ def test_patch_draft_document_keeps_status(client, state):
     assert state["record"]["status"] == "draft"
 
 
-def test_archive_and_restore_rules(client, state):
+def test_archive_and_restore_rules(client, state, monkeypatch):
+    cleared: list[str | None] = []
+    previews: list[str] = []
+    monkeypatch.setattr(repository, "clear_service_evidence_cache", cleared.append)
+    monkeypatch.setattr(repository, "clear_document_preview_cache", previews.append)
     login(client)
     already = client.post(
         f"/api/admin/documents/{DOC_ID}/archive",
@@ -425,6 +470,8 @@ def test_archive_and_restore_rules(client, state):
     assert already.status_code == 200
     assert state["record"]["status"] == "archived"
     assert state["audit"][-1]["action"] == "document_archived"
+    assert cleared == [SERVICE_ID]
+    assert previews == [DOC_ID]
 
     duplicate = client.post(f"/api/admin/documents/{DOC_ID}/archive", headers=CSRF)
     assert duplicate.status_code == 409
@@ -434,6 +481,7 @@ def test_archive_and_restore_rules(client, state):
     assert restored.status_code == 200
     assert state["record"]["status"] == "draft"
     assert state["audit"][-1]["action"] == "document_restored"
+    assert cleared == [SERVICE_ID, SERVICE_ID]
 
     invalid_restore = client.post(f"/api/admin/documents/{DOC_ID}/restore", headers=CSRF)
     assert invalid_restore.status_code == 409
@@ -587,9 +635,68 @@ def test_public_answers_unchanged_with_admin_demo_data_present(monkeypatch):
     )
     monkeypatch.setattr(
         repository,
+        "get_chunks_for_documents",
+        lambda document_ids: {
+            str(document_id): [dict(chunk) for chunk in chunks.get(str(document_id), [])]
+            for document_id in document_ids
+        },
+    )
+
+    monkeypatch.setattr(
+        repository,
+        "count_embedded_chunks_for_service",
+        lambda service_id: sum(
+            len(chunks.get(str(document["id"]), []))
+            for document in documents.get(service_id, [])
+        ),
+    )
+
+    monkeypatch.setattr(
+        repository,
         "get_document_fields",
         lambda document_id: [dict(field) for field in fields.get(document_id, [])],
     )
+    monkeypatch.setattr(
+        repository,
+        "get_document_fields_for_documents",
+        lambda document_ids, service_id=None: {
+            str(document_id): [dict(field) for field in fields.get(str(document_id), [])]
+            for document_id in document_ids
+        },
+    )
+
+    monkeypatch.setattr(
+        repository,
+        "get_document_by_id",
+        lambda document_id: next(
+            (dict(doc) for docs in documents.values() for doc in docs if doc["id"] == document_id),
+            None,
+        ),
+    )
+
+    class FakeEmbedder:
+        def embed(self, query):
+            return [1.0]
+
+    def fake_search(service_id, query_vector, top_k):
+        service_documents = documents.get(service_id) or []
+        if not service_documents:
+            return []
+        document = service_documents[0]
+        return [
+            {
+                "id": "chunk-1",
+                "document_id": document["id"],
+                "document_title": document["title"],
+                "content": DEMO_PASSAGE,
+                "section": "Requirements",
+                "page_number": 1,
+                "similarity": 0.99,
+            }
+        ]
+
+    monkeypatch.setattr(retrieval, "get_query_embedder", lambda: FakeEmbedder())
+    monkeypatch.setattr(retrieval.default_repository, "search_field_chunks", fake_search)
     monkeypatch.setattr(pipeline, "STEP_MIN_MS", 0)
     monkeypatch.setattr(pipeline, "STEP_HOLD_STEP", None)
     monkeypatch.setattr(pipeline, "STEP_HOLD_MS", 0.0)
@@ -600,6 +707,7 @@ def test_public_answers_unchanged_with_admin_demo_data_present(monkeypatch):
         asyncio.run(pipeline.run_job(job.id))
         completed = asyncio.run(jobs.get_job(job.id))
         return completed.result or {}
+
 
     business = run("Unsa ang requirements sa business permit?")
     assert business["status"] == "sufficient"
@@ -614,5 +722,10 @@ def test_public_answers_unchanged_with_admin_demo_data_present(monkeypatch):
     documents[business_id][0]["status"] = "pending"
     edited = run("Unsa ang requirements sa business permit?")
     assert edited["status"] == "insufficient"
-    assert edited["reason_code"] in {"no_approved_documents", "expired_source", "missing_fields"}
+    assert edited["reason_code"] in {
+        "no_approved_documents",
+        "not_approved",
+        "expired_source",
+        "missing_fields",
+    }
     documents[business_id][0]["status"] = "approved"

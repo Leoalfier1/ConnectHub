@@ -14,6 +14,7 @@ LETTER_PATTERN = re.compile(r"[^\W\d_]", re.UNICODE)
 class AskRequest(BaseModel):
     question: str
     ui_language: Language
+    thread_id: str | None = Field(default=None, max_length=100)
     client_request_id: UUID | None = None
 
     @field_validator("question")
@@ -30,6 +31,8 @@ class AskRequest(BaseModel):
 class AskAcceptedResponse(BaseModel):
     job_id: str
     status: Literal["running"]
+    thread_id: str
+    turn_number: int
 
 
 class AskUnsupportedResponse(BaseModel):
@@ -38,6 +41,8 @@ class AskUnsupportedResponse(BaseModel):
     question: str
     detected_language: Language
     suggested_question_key: Literal["business_permit_requirements"]
+    thread_id: str | None = None
+    turn_number: int | None = None
 
 
 AskResponse = Annotated[
@@ -90,6 +95,13 @@ class PortalInfo(BaseModel):
     display_url: str
 
 
+class ShortAnswer(BaseModel):
+    text: str
+    field: str
+    fields: list[str] = Field(default_factory=list)
+    source_title: str
+
+
 class SufficientResult(BaseModel):
     status: Literal["sufficient"]
     question: str
@@ -103,6 +115,13 @@ class SufficientResult(BaseModel):
     official_portal: PortalInfo | None = None
     checking_summary: dict[str, object]
     generated_at: str
+    thread_id: str | None = None
+    turn_number: int | None = None
+    standalone_question: str | None = None
+    focus_field: str | None = None
+    focus_fields: list[str] = Field(default_factory=list)
+    short_answer: ShortAnswer | None = None
+    context_carried: bool = False
 
 
 class LocalizedLimitationText(BaseModel):
@@ -128,10 +147,22 @@ class Referral(BaseModel):
     is_default: bool
 
 
+class CompactReferral(BaseModel):
+    office_name: str
+    links: list[ReferralLink]
+
+
 class InsufficientResult(BaseModel):
     status: Literal["insufficient"]
     reason_code: Literal[
-        "no_service_match", "no_approved_documents", "missing_fields", "expired_source"
+        "no_service_match",
+        "no_approved_documents",
+        "not_approved",
+        "not_published",
+        "missing_fields",
+        "expired_source",
+        "retrieval_unavailable",
+        "topic_not_covered",
     ]
     missing_fields: list[str]
     question: str
@@ -144,6 +175,14 @@ class InsufficientResult(BaseModel):
     official_portal: PortalInfo | None = None
     checking_summary: dict[str, object]
     generated_at: str
+    thread_id: str | None = None
+    turn_number: int | None = None
+    standalone_question: str | None = None
+    focus_field: str | None = None
+    focus_fields: list[str] = Field(default_factory=list)
+    short_notice: str | None = None
+    compact_referral: CompactReferral | None = None
+    context_carried: bool = False
 
 
 AskResultResponse = Annotated[
@@ -167,6 +206,31 @@ class JobStatusResponse(BaseModel):
     steps: list[StepStatus]
     progress: int
     error: str | None = None
+    thread_id: str | None = None
+    turn_number: int | None = None
+    standalone_question: str | None = None
+    focus_field: str | None = None
+    focus_fields: list[str] = Field(default_factory=list)
+
+
+class ThreadTurnResponse(BaseModel):
+    turn_id: str
+    job_id: str | None = None
+    question: str
+    standalone_question: str
+    service_id: str | None = None
+    service_title: str | None = None
+    language: str
+    decision: str
+    created_at: str
+
+
+class ThreadResponse(BaseModel):
+    id: str
+    ui_language: Language
+    greeting_key: str = "conversation.greeting"
+    turns: list[ThreadTurnResponse]
+    created_at: str
 
 
 class CancelResponse(BaseModel):

@@ -4,7 +4,11 @@ import os
 from supabase import create_client
 
 from app.admin.repository.plan import display_title
-from app.db import supabase
+from app.admin.sources import config as source_config
+from app.admin.sources import detect
+from app.admin.sources import extract as source_extract
+from app.admin.sources import ocr as source_ocr
+from app.db import supabase, supabase_long
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +88,74 @@ def insert_audit_log(record: dict) -> None:
 DOCUMENT_DETAIL_COLUMNS = (
     "id, title, doc_type, source_url, file_path, service_id, office, office_code, "
     "source_type, effective_date, validity_until, status, metadata, is_sample, "
-    "description, wizard_step, published_at, created_by, created_at, updated_at"
+    "description, wizard_step, published_at, created_by, created_at, updated_at, "
+    "source_format, mime_type, field_status, metadata_prefilled_at, service_fields"
+)
+LEGACY_DOCUMENT_DETAIL_COLUMNS = (
+    "id, title, doc_type, source_url, file_path, service_id, office, office_code, "
+    "source_type, effective_date, validity_until, status, metadata, is_sample, "
+    "description, wizard_step, published_at, created_by, created_at, updated_at, "
+    "source_format, mime_type, service_fields"
+)
+
+
+def _missing_column(error: Exception) -> bool:
+    code = str(getattr(error, "code", "") or "")
+    message = str(getattr(error, "message", "") or error)
+    return code == "42703" or ("does not exist" in message and "column" in message)
+
+
+def _execute_with_columns(build, columns: str, fallback: str):
+    try:
+        return build(columns).execute()
+    except Exception as error:
+        if not _missing_column(error):
+            raise
+        return build(fallback).execute()
+
+SOURCE_EXTRACTION_COLUMNS = (
+    "document_id, method, status, error_code, page_count, char_count, blocks, warnings, "
+    "truncated, ocr_used, ocr_confidence, ocr_engine, low_confidence_pages, "
+    "ocr_verified_by, ocr_verified_at, extracted_at, extractor_version, quality, quality_score, "
+    "issues, confirmed_by, confirmed_at, edited, revision"
+)
+
+SOURCE_EXTRACTION_DEFAULTS = {
+    "status": "done",
+    "error_code": None,
+    "ocr_used": False,
+    "ocr_confidence": None,
+    "ocr_engine": None,
+    "low_confidence_pages": [],
+    "ocr_verified_by": None,
+    "ocr_verified_at": None,
+    "extractor_version": None,
+    "quality": {},
+    "quality_score": None,
+    "issues": [],
+    "confirmed_by": None,
+    "confirmed_at": None,
+    "edited": False,
+    "revision": 1,
+}
+
+SOURCE_EXTRACTION_LEGACY_COLUMNS = (
+    "document_id, method, page_count, char_count, blocks, warnings, truncated, extracted_at"
+)
+SOURCE_EXTRACTION_PARTIAL_COLUMNS = f"{SOURCE_EXTRACTION_LEGACY_COLUMNS}, status"
+SOURCE_EXTRACTION_COLUMN_SETS = (
+    SOURCE_EXTRACTION_COLUMNS,
+    SOURCE_EXTRACTION_PARTIAL_COLUMNS,
+    SOURCE_EXTRACTION_LEGACY_COLUMNS,
+)
+
+CLEAN_TEXT_COLUMNS = (
+    "document_id, extraction_revision, text, blocks, normalisation_report, text_sha256, created_at"
+)
+
+FIELD_SUGGESTION_COLUMNS = (
+    "id, document_id, extraction_revision, field_key, value, status, method, confidence, "
+    "source, alternatives, created_at"
 )
 
 
@@ -97,6 +168,26 @@ def _first_row(response) -> dict | None:
     return rows[0] if rows else None
 
 
+def _approved_not_published_count(row: dict) -> int:
+    value = row.get("approved_not_published")
+    if value is not None:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            pass
+    try:
+        response = (
+            supabase.table("documents")
+            .select("id")
+            .eq("status", "approved")
+            .is_("published_at", None)
+            .execute()
+        )
+        return len(_rows(response))
+    except Exception:
+        return 0
+
+
 def get_dashboard_stats(days: int = 30) -> dict:
     response = supabase.rpc("admin_dashboard_stats", {"p_days": days}).execute()
     row = _rpc_object(response)
@@ -105,6 +196,7 @@ def get_dashboard_stats(days: int = 30) -> dict:
         "services_with_documents": int(row.get("services_with_documents") or 0),
         "pending": int(row.get("pending") or 0),
         "approved": int(row.get("approved") or 0),
+        "approved_not_published": _approved_not_published_count(row),
         "recently_updated": int(row.get("recently_updated") or 0),
         "answered": int(row.get("answered") or 0),
         "limitations": int(row.get("limitations") or 0),
@@ -149,7 +241,32 @@ def list_admin_documents(
             "p_offset": offset,
         },
     ).execute()
-    return _rows(response)
+    rows = _rows(response)
+    try:
+        ids = [str(row["id"]) for row in rows if row.get("id")]
+        if ids:
+            formats = {
+                str(row["id"]): str(row.get("source_format") or "")
+                for row in _rows(
+                    supabase.table("documents").select("id, source_format").in_("id", ids).execute()
+                )
+            }
+            ocr_ids = {
+                str(row["document_id"])
+                for row in _rows(
+                    supabase.table("document_extractions")
+                    .select("document_id, ocr_used")
+                    .in_("document_id", ids)
+                    .execute()
+                )
+                if row.get("ocr_used")
+            }
+            for row in rows:
+                row["source_format"] = formats.get(str(row.get("id")), "")
+                row["ocr_used"] = str(row.get("id")) in ocr_ids
+    except Exception:
+        pass
+    return rows
 
 
 def get_document_lookups() -> dict:
@@ -173,16 +290,32 @@ def get_document_lookups() -> dict:
             {"code": str(row["code"]), "name": str(row.get("name") or "")}
             for row in offices
         ],
+        "extensions": [
+            "pdf", "docx", "doc", "xlsx", "xls", "csv", "pptx", "ppt",
+            "odt", "ods", "odp", "txt", "md", "html", "htm", "rtf",
+            "jpg", "jpeg", "png", "webp", "tif", "tiff", "bmp", "gif",
+        ],
+        "formats": sorted(
+            {"pdf", "docx", *source_extract.LEGACY_FORMATS, *source_extract.SPREADSHEET_FORMATS,
+             *source_extract.PRESENTATION_FORMATS, *source_extract.TEXT_FORMATS,
+             *source_extract.IMAGE_FORMATS}
+        ),
+        "max_upload_bytes": source_config.max_upload_bytes(),
+        "max_files_per_upload": source_config.max_files_per_upload(),
+        "ocr_available": source_ocr.available(),
+        "ocr_languages": source_ocr.installed_languages(),
+        "legacy_conversion_available": bool(source_config.libreoffice_cmd()),
     }
 
 
 def get_admin_document_record(document_id: str) -> dict | None:
-    response = (
-        supabase.table("documents")
-        .select(DOCUMENT_DETAIL_COLUMNS)
+    response = _execute_with_columns(
+        lambda columns: supabase.table("documents")
+        .select(columns)
         .eq("id", document_id)
-        .limit(1)
-        .execute()
+        .limit(1),
+        DOCUMENT_DETAIL_COLUMNS,
+        LEGACY_DOCUMENT_DETAIL_COLUMNS,
     )
     return _first_row(response)
 
@@ -235,6 +368,12 @@ def get_admin_document_detail(document_id: str) -> dict | None:
         return None
     service = get_service_record(str(document.get("service_id") or "")) if document.get("service_id") else None
     office = get_office_record(str(document.get("office_code") or "")) if document.get("office_code") else None
+    ocr_used = False
+    try:
+        extraction = get_source_extraction(document_id)
+        ocr_used = bool(extraction and extraction.get("ocr_used"))
+    except Exception:
+        pass
     source_url = str(document.get("source_url") or "")
     if not source_url.lower().startswith(("http://", "https://")):
         source_url = ""
@@ -242,6 +381,9 @@ def get_admin_document_detail(document_id: str) -> dict | None:
         "id": str(document["id"]),
         "title": str(document.get("title") or ""),
         "doc_type": str(document.get("doc_type") or "pdf"),
+        "source_format": str(document.get("source_format") or ""),
+        "mime_type": str(document.get("mime_type") or ""),
+        "ocr_used": ocr_used,
         "service": {
             "id": str(service["id"]) if service else str(document.get("service_id") or ""),
             "name": str(service.get("name") or "") if service else "",
@@ -308,29 +450,38 @@ def count_admin_documents(
 
 
 def update_admin_document(document_id: str, fields: dict) -> dict | None:
-    response = (
-        supabase.table("documents")
+    response = _execute_with_columns(
+        lambda columns: supabase.table("documents")
         .update(fields)
         .eq("id", document_id)
-        .select(DOCUMENT_DETAIL_COLUMNS)
-        .execute()
+        .select(columns),
+        DOCUMENT_DETAIL_COLUMNS,
+        LEGACY_DOCUMENT_DETAIL_COLUMNS,
     )
     return _first_row(response)
 
 
 def set_admin_document_status(document_id: str, status: str) -> dict | None:
-    response = (
-        supabase.table("documents")
+    response = _execute_with_columns(
+        lambda columns: supabase.table("documents")
         .update({"status": status})
         .eq("id", document_id)
-        .select(DOCUMENT_DETAIL_COLUMNS)
-        .execute()
+        .select(columns),
+        DOCUMENT_DETAIL_COLUMNS,
+        LEGACY_DOCUMENT_DETAIL_COLUMNS,
     )
     return _first_row(response)
 
 
 SOURCE_DOCUMENT_COLUMNS = (
-    "id, title, doc_type, source_url, file_path, service_id, office, office_code, "
+    "id, title, doc_type, source_format, mime_type, source_url, file_path, service_id, office, office_code, "
+    "source_type, effective_date, validity_until, status, metadata, is_sample, "
+    "description, wizard_step, doc_category, document_date, original_filename, "
+    "file_size_bytes, file_sha256, page_count, service_fields, replaces_document_id, "
+    "published_at, created_by, created_at, updated_at, field_status, metadata_prefilled_at"
+)
+LEGACY_SOURCE_DOCUMENT_COLUMNS = (
+    "id, title, doc_type, source_format, mime_type, source_url, file_path, service_id, office, office_code, "
     "source_type, effective_date, validity_until, status, metadata, is_sample, "
     "description, wizard_step, doc_category, document_date, original_filename, "
     "file_size_bytes, file_sha256, page_count, service_fields, replaces_document_id, "
@@ -353,7 +504,19 @@ def get_source_lookups() -> dict:
             "max_upload_mb": int(os.environ.get("MAX_UPLOAD_MB", "20")),
             "max_pdf_pages": int(os.environ.get("MAX_PDF_PAGES", "200")),
             "max_html_mb": int(os.environ.get("MAX_HTML_MB", "5")),
+            "max_files_per_upload": source_config.max_files_per_upload(),
+            "max_image_pixels": source_config.max_image_pixels(),
+            "ocr_max_pages": source_config.ocr_max_pages(),
         },
+        "extensions": detect.allowed_extensions(),
+        "formats": sorted(
+            {"pdf", "docx", *source_extract.LEGACY_FORMATS, *source_extract.SPREADSHEET_FORMATS,
+             *source_extract.PRESENTATION_FORMATS, *source_extract.TEXT_FORMATS,
+             *source_extract.IMAGE_FORMATS}
+        ),
+        "ocr_available": source_ocr.available(),
+        "ocr_languages": source_ocr.installed_languages(),
+        "legacy_conversion_available": bool(source_config.libreoffice_cmd()),
         "services": [
             {
                 "id": str(row["id"]),
@@ -379,34 +542,71 @@ def get_source_lookups() -> dict:
     }
 
 
-def insert_source_draft(record: dict) -> dict | None:
+def insert_service_record(record: dict) -> dict | None:
     response = (
-        supabase.table("documents")
+        supabase.table("services")
         .insert(record)
-        .select(SOURCE_DOCUMENT_COLUMNS)
+        .select("id, name, short_name")
         .execute()
+    )
+    return _first_row(response)
+
+
+def insert_office_record(record: dict) -> dict | None:
+    response = (
+        supabase.table("offices")
+        .insert(record)
+        .select("code, name")
+        .execute()
+    )
+    return _first_row(response)
+
+
+def insert_source_draft(record: dict) -> dict | None:
+    response = _execute_with_columns(
+        lambda columns: supabase.table("documents")
+        .insert(record)
+        .select(columns),
+        SOURCE_DOCUMENT_COLUMNS,
+        LEGACY_SOURCE_DOCUMENT_COLUMNS,
     )
     return _first_row(response)
 
 
 def get_source_document(document_id: str) -> dict | None:
-    response = (
-        supabase.table("documents")
-        .select(SOURCE_DOCUMENT_COLUMNS)
+    response = _execute_with_columns(
+        lambda columns: supabase.table("documents")
+        .select(columns)
         .eq("id", document_id)
-        .limit(1)
-        .execute()
+        .limit(1),
+        SOURCE_DOCUMENT_COLUMNS,
+        LEGACY_SOURCE_DOCUMENT_COLUMNS,
     )
     return _first_row(response)
 
 
-def update_source_document(document_id: str, fields: dict) -> dict | None:
+def get_source_page_paths(document_id: str) -> list[str]:
     response = (
         supabase.table("documents")
+        .select("page_paths")
+        .eq("id", document_id)
+        .limit(1)
+        .execute()
+    )
+    row = _first_row(response)
+    if not row or not isinstance(row.get("page_paths"), list):
+        return []
+    return [str(path) for path in row["page_paths"] if path]
+
+
+def update_source_document(document_id: str, fields: dict) -> dict | None:
+    response = _execute_with_columns(
+        lambda columns: supabase.table("documents")
         .update(fields)
         .eq("id", document_id)
-        .select(SOURCE_DOCUMENT_COLUMNS)
-        .execute()
+        .select(columns),
+        SOURCE_DOCUMENT_COLUMNS,
+        LEGACY_SOURCE_DOCUMENT_COLUMNS,
     )
     return _first_row(response)
 
@@ -423,24 +623,200 @@ def find_source_duplicate(column: str, value: str) -> dict | None:
     return _first_row(response)
 
 
+def _filter_extraction_fields(record: dict, columns: str) -> dict:
+    allowed = {name.strip() for name in columns.split(",") if name.strip()}
+    return {key: value for key, value in record.items() if key in allowed}
+
+
+def _extraction_write(build, payload: dict):
+    last_error = None
+    for columns in SOURCE_EXTRACTION_COLUMN_SETS:
+        filtered = _filter_extraction_fields(payload, columns)
+        try:
+            return build(filtered, columns).execute()
+        except Exception as exc:
+            if not _missing_column(exc):
+                raise
+            last_error = exc
+    raise last_error
+
+
+def _extraction_select(document_id: str):
+    last_error = None
+    for columns in SOURCE_EXTRACTION_COLUMN_SETS:
+        try:
+            return (
+                supabase.table("document_extractions")
+                .select(columns)
+                .eq("document_id", document_id)
+                .limit(1)
+                .execute()
+            )
+        except Exception as exc:
+            if not _missing_column(exc):
+                raise
+            last_error = exc
+    raise last_error
+
+
 def insert_source_extraction(record: dict) -> dict | None:
-    response = supabase.table("document_extractions").insert(record).execute()
-    return _first_row(response)
+    response = _extraction_write(
+        lambda payload, columns: supabase.table("document_extractions")
+        .insert(payload)
+        .select(columns),
+        record,
+    )
+    row = _first_row(response)
+    if row is None:
+        return None
+    for key, value in SOURCE_EXTRACTION_DEFAULTS.items():
+        row.setdefault(key, value)
+    return row
+
+
+def update_source_extraction(document_id: str, fields: dict) -> dict | None:
+    response = _extraction_write(
+        lambda payload, columns: supabase.table("document_extractions")
+        .update(payload)
+        .eq("document_id", document_id)
+        .select(columns),
+        fields,
+    )
+    row = _first_row(response)
+    if row is None:
+        return None
+    for key, value in SOURCE_EXTRACTION_DEFAULTS.items():
+        row.setdefault(key, value)
+    return row
 
 
 def get_source_extraction(document_id: str) -> dict | None:
+    response = _extraction_select(document_id)
+    row = _first_row(response)
+    if row is None:
+        return None
+    for key, value in SOURCE_EXTRACTION_DEFAULTS.items():
+        row.setdefault(key, value)
+    row.setdefault("schema_version", 1)
+    return row
+
+
+def delete_source_extraction(document_id: str) -> None:
+    supabase.table("document_extractions").delete().eq("document_id", document_id).execute()
+
+
+def save_extraction_revision(
+    document_id: str,
+    blocks: list[dict],
+    changed_by: str,
+    changed_by_name: str,
+    summary: str,
+    quality: dict,
+    quality_score: float | None,
+    issues: list[dict],
+    expected_revision: int,
+) -> dict:
+    response = supabase.rpc(
+        "admin_save_extraction_revision",
+        {
+            "p_document_id": document_id,
+            "p_blocks": blocks,
+            "p_changed_by": changed_by,
+            "p_changed_by_name": changed_by_name,
+            "p_summary": summary,
+            "p_quality": quality,
+            "p_quality_score": quality_score,
+            "p_issues": issues,
+            "p_expected_revision": expected_revision,
+        },
+    ).execute()
+    data = _rpc_object(response)
+    if not data:
+        raise ValueError("revision_not_saved")
+    return data
+
+
+def list_extraction_revisions(document_id: str, limit: int = 100) -> list[dict]:
     response = (
-        supabase.table("document_extractions")
-        .select("document_id, method, page_count, char_count, blocks, warnings, truncated, extracted_at")
+        supabase.table("extraction_revisions")
+        .select("id, document_id, revision, changed_by, changed_by_name, summary, created_at")
         .eq("document_id", document_id)
+        .order("revision", desc=True)
+        .limit(limit)
+        .execute()
+    )
+    return _rows(response)
+
+
+def get_extraction_revision(document_id: str, revision: int) -> dict | None:
+    response = (
+        supabase.table("extraction_revisions")
+        .select("id, document_id, revision, blocks, changed_by, changed_by_name, summary, created_at")
+        .eq("document_id", document_id)
+        .eq("revision", revision)
         .limit(1)
         .execute()
     )
     return _first_row(response)
 
 
-def delete_source_extraction(document_id: str) -> None:
-    supabase.table("document_extractions").delete().eq("document_id", document_id).execute()
+def confirm_extraction(
+    document_id: str,
+    admin_id: str,
+    admin_name: str,
+    confirmed_at: str,
+    quality: dict | None = None,
+) -> dict:
+    fields = {
+        "status": "done",
+        "error_code": None,
+        "confirmed_by": admin_id,
+        "confirmed_at": confirmed_at,
+        "ocr_verified_by": admin_id,
+        "ocr_verified_at": confirmed_at,
+    }
+    if quality is not None:
+        fields["quality"] = quality
+    return update_source_extraction(document_id, fields) or {}
+
+
+def upsert_document_clean_text(record: dict) -> dict | None:
+    response = (
+        supabase.table("document_clean_text")
+        .upsert(record)
+        .select(CLEAN_TEXT_COLUMNS)
+        .execute()
+    )
+    return _first_row(response)
+
+
+def get_document_clean_text(document_id: str) -> dict | None:
+    response = (
+        supabase.table("document_clean_text")
+        .select(CLEAN_TEXT_COLUMNS)
+        .eq("document_id", document_id)
+        .order("extraction_revision", desc=True)
+        .limit(1)
+        .execute()
+    )
+    return _first_row(response)
+
+
+def replace_document_field_suggestions(document_id: str, revision: int, rows: list[dict]) -> None:
+    supabase.table("document_field_suggestions").delete().eq("document_id", document_id).execute()
+    if rows:
+        supabase.table("document_field_suggestions").insert(rows).execute()
+
+
+def list_document_field_suggestions(document_id: str) -> list[dict]:
+    response = (
+        supabase.table("document_field_suggestions")
+        .select(FIELD_SUGGESTION_COLUMNS)
+        .eq("document_id", document_id)
+        .order("field_key")
+        .execute()
+    )
+    return _rows(response)
 
 
 def delete_source_document(document_id: str) -> None:
@@ -479,13 +855,17 @@ def list_expired_source_drafts() -> list[dict]:
 INDEX_RUN_COLUMNS = (
     "id, document_id, status, phase, total, done, chunk_count, fingerprint, "
     "embedding_model, embedding_dim, is_stub, error_code, started_by, started_at, "
-    "heartbeat_at, finished_at"
+    "heartbeat_at, finished_at, chunker_version, clean_text_sha256, integrity, "
+    "warnings, resumed_from"
 )
 
 CHUNK_REVIEW_COLUMNS = (
     "id, document_id, content, section, page_number, position, metadata, "
-    "char_count, content_sha256"
+    "char_count, content_sha256, embedding, block_ids, char_start, char_end, "
+    "token_count, chunker_version, extraction_revision, clean_text_sha256, "
+    "field_keys, quality"
 )
+CHUNK_LIGHT_COLUMNS = CHUNK_REVIEW_COLUMNS.replace(" embedding,", "")
 
 
 def _rpc_object(response) -> dict:
@@ -498,13 +878,28 @@ def _rpc_object(response) -> dict:
     return {}
 
 
+class IndexRunConflict(Exception):
+    """Raised when the one-running-run-per-document guard rejects an insert."""
+
+
+def _is_unique_violation(exc: Exception) -> bool:
+    code = str(getattr(exc, "code", "") or "")
+    text = str(getattr(exc, "message", "") or exc).casefold()
+    return code == "23505" or "duplicate key value" in text or "one_running" in text
+
+
 def create_index_run(record: dict) -> dict | None:
-    response = (
-        supabase.table("document_index_runs")
-        .insert(record)
-        .select(INDEX_RUN_COLUMNS)
-        .execute()
-    )
+    try:
+        response = (
+            supabase.table("document_index_runs")
+            .insert(record)
+            .select(INDEX_RUN_COLUMNS)
+            .execute()
+        )
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            raise IndexRunConflict() from exc
+        raise
     return _first_row(response)
 
 
@@ -554,15 +949,35 @@ def update_index_run(run_id: str, fields: dict) -> dict | None:
     return _first_row(response)
 
 
-def get_document_chunks(document_id: str) -> list[dict]:
+def get_document_chunks(document_id: str, with_vectors: bool = False) -> list[dict]:
     response = (
         supabase.table("chunks")
-        .select(CHUNK_REVIEW_COLUMNS)
+        .select(CHUNK_REVIEW_COLUMNS if with_vectors else CHUNK_LIGHT_COLUMNS)
         .eq("document_id", document_id)
         .order("position", desc=False)
         .execute()
     )
     return _rows(response)
+
+
+def get_running_index_runs() -> list[dict]:
+    response = (
+        supabase.table("document_index_runs")
+        .select(INDEX_RUN_COLUMNS)
+        .eq("status", "running")
+        .execute()
+    )
+    return _rows(response)
+
+
+def _slim_vectors(chunks: list[dict]) -> list[dict]:
+    slim = []
+    for chunk in chunks:
+        vector = chunk.get("embedding")
+        if isinstance(vector, list):
+            chunk = {**chunk, "embedding": [round(float(v), 6) for v in vector]}
+        slim.append(chunk)
+    return slim
 
 
 def count_document_chunks(document_id: str) -> int:
@@ -579,10 +994,45 @@ def count_document_chunks(document_id: str) -> int:
     return len(_rows(response))
 
 
-def replace_document_chunks(document_id: str, chunks: list[dict]) -> int:
-    response = supabase.rpc(
-        "admin_replace_chunks",
-        {"p_document_id": document_id, "p_chunks": chunks},
+def count_missing_embeddings(document_id: str) -> int:
+    response = (
+        supabase.table("chunks")
+        .select("id", count="exact")
+        .eq("document_id", document_id)
+        .is_("embedding", None)
+        .execute()
+    )
+    count = getattr(response, "count", None)
+    if count is not None:
+        return int(count)
+    return len(_rows(response))
+
+
+CHUNK_REPLACE_RPCS = {
+    "draft": "admin_replace_chunks",
+    "pending": "admin_replace_chunks_review",
+    "approved": "admin_replace_chunks_published",
+}
+
+
+def replace_chunks_rpc(status: str | None) -> str:
+    name = CHUNK_REPLACE_RPCS.get(str(status or ""))
+    if name is None:
+        raise ValueError("not_a_draft")
+    return name
+
+
+def replace_document_chunks(document_id: str, chunks: list[dict], status: str | None = None) -> int:
+    if status is None:
+        document = get_source_document(document_id)
+        status = str((document or {}).get("status") or "")
+    try:
+        rpc_name = replace_chunks_rpc(status)
+    except ValueError:
+        raise ValueError("not_a_draft")
+    response = supabase_long.rpc(
+        rpc_name,
+        {"p_document_id": document_id, "p_chunks": _slim_vectors(chunks)},
     ).execute()
     data = getattr(response, "data", None)
     if isinstance(data, (int, float)):
@@ -592,16 +1042,42 @@ def replace_document_chunks(document_id: str, chunks: list[dict]) -> int:
     return 0
 
 
+def replace_index_integrity_checks(
+    document_id: str,
+    run_id: str,
+    checks: list[dict],
+) -> None:
+    supabase.table("index_integrity_checks").delete().eq("run_id", run_id).execute()
+    rows = [
+        {
+            "document_id": document_id,
+            "run_id": run_id,
+            "check_key": str(item.get("key") or ""),
+            "ok": bool(item.get("ok")),
+            "detail": dict(item.get("detail") or {}),
+        }
+        for item in checks
+        if item.get("key")
+    ]
+    if rows:
+        supabase.table("index_integrity_checks").insert(rows).execute()
+
+
+def get_index_integrity_checks(document_id: str, run_id: str | None = None) -> list[dict]:
+    query = supabase.table("index_integrity_checks").select(
+        "id, document_id, run_id, check_key, ok, detail, created_at"
+    ).eq("document_id", document_id)
+    if run_id:
+        query = query.eq("run_id", run_id)
+    response = query.order("created_at", desc=True).limit(50).execute()
+    return _rows(response)
+
+
 # ---------------------------------------------------------------------------
 # Review workflow
 # ---------------------------------------------------------------------------
 
-REVIEW_DOCUMENT_COLUMNS = (
-    "id, title, doc_type, source_url, file_path, service_id, office, office_code, "
-    "source_type, effective_date, validity_until, status, metadata, is_sample, "
-    "description, wizard_step, doc_category, document_date, page_count, service_fields, "
-    "replaces_document_id, published_at, created_by, created_at, updated_at"
-)
+REVIEW_DOCUMENT_COLUMNS = SOURCE_DOCUMENT_COLUMNS 
 
 REVIEW_COLUMNS = (
     "id, document_id, action, submission_no, actor_id, actor_name, note, "
@@ -651,6 +1127,7 @@ def submit_document_for_review(
     note: str | None,
     fingerprint: str,
     expected_updated_at,
+    index_run_id: str | None = None,
 ) -> dict:
     response = supabase.rpc(
         "admin_submit_for_review",
@@ -661,6 +1138,25 @@ def submit_document_for_review(
             "p_note": note,
             "p_fingerprint": fingerprint,
             "p_expected_updated_at": expected_updated_at,
+            "p_index_run_id": index_run_id,
+        },
+    ).execute()
+    return _rpc_object(response)
+
+
+def invalidate_submission_for_reindex(
+    document_id: str,
+    admin_id: str | None,
+    admin_name: str,
+    note: str | None = None,
+) -> dict:
+    response = supabase.rpc(
+        "admin_invalidate_submission_for_reindex",
+        {
+            "p_document_id": document_id,
+            "p_admin_id": admin_id,
+            "p_admin_name": admin_name,
+            "p_note": note,
         },
     ).execute()
     return _rpc_object(response)
@@ -757,17 +1253,6 @@ def find_published_sibling(service_id: str | None, doc_category: str | None, exc
     return [row for row in _rows(response) if row.get("published_at")]
 
 
-def set_document_published_at(document_id: str, published_at: str) -> dict | None:
-    response = (
-        supabase.table("documents")
-        .update({"published_at": published_at})
-        .eq("id", document_id)
-        .select("id, title, status, published_at")
-        .execute()
-    )
-    return _first_row(response)
-
-
 REPOSITORY_VERSION_COLUMNS = (
     "id, major, minor, label, status, published_at, published_by_name, "
     "passages_count, sources_count, new_passages, retired_passages, summary, is_demo"
@@ -775,7 +1260,7 @@ REPOSITORY_VERSION_COLUMNS = (
 REPOSITORY_PLAN_DOCUMENT_COLUMNS = (
     "id, title, service_id, doc_category, replaces_document_id, wizard_step, "
     "validity_until, effective_date, source_url, office_code, service_fields, "
-    "updated_at, status, published_at"
+    "field_status, updated_at, status, published_at"
 )
 REPOSITORY_CHUNK_COLUMNS = (
     "id, document_id, content, section, page_number, position, content_sha256"
@@ -858,6 +1343,19 @@ def get_repository_version(version_id: str) -> dict | None:
         "summary": str(version.get("summary") or "") or None,
         "items": items,
     }
+
+
+def get_repository_version_by_request_id(request_id: str) -> dict | None:
+    row = _first_row(
+        supabase.table("repository_versions")
+        .select("id")
+        .eq("request_id", request_id)
+        .limit(1)
+        .execute()
+    )
+    if row is None:
+        return None
+    return get_repository_version(str(row["id"]))
 
 
 def get_repository_counts(today) -> dict:

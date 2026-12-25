@@ -98,13 +98,13 @@ export default function DashboardPage() {
       label: adminStrings.dashboardPage.pendingReview,
       value: stats.pending,
       caption: adminStrings.dashboardPage.readyDecision,
-      to: '/admin/documents?status=pending',
+      to: '/admin/review',
     },
     {
       label: adminStrings.dashboardPage.approved,
       value: stats.approved,
       caption: adminStrings.dashboardPage.availableIndex,
-      to: '/admin/documents?status=approved',
+      to: '/admin/documents',
     },
     {
       label: adminStrings.dashboardPage.recentlyUpdated,

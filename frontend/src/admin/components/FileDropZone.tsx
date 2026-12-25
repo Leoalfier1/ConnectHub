@@ -1,44 +1,85 @@
 import { useRef, useState, type DragEvent } from 'react';
 import { formatTemplate } from '../format';
 import { adminStrings } from '../strings';
+import { normalizeAcceptExtensions } from '../uploadAccept';
 
 const S = adminStrings.wizard.source;
+const DEFAULT_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.odt',
+  '.rtf',
+  '.xls',
+  '.xlsx',
+  '.csv',
+  '.ods',
+  '.ppt',
+  '.pptx',
+  '.odp',
+  '.txt',
+  '.md',
+  '.html',
+  '.htm',
+  '.xml',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.tif',
+  '.tiff',
+  '.bmp',
+  '.webp',
+  '.gif',
+];
 
 interface FileDropZoneProps {
-  onFile: (file: File) => void;
+  onFiles: (files: File[]) => void;
   disabled?: boolean;
   maxMb: number;
   maxPages: number;
+  maxFiles?: number;
+  extensions?: string[];
 }
 
-export default function FileDropZone({ onFile, disabled = false, maxMb, maxPages }: FileDropZoneProps) {
+export default function FileDropZone({
+  onFiles,
+  disabled = false,
+  maxMb,
+  maxPages,
+  maxFiles = 20,
+  extensions = DEFAULT_EXTENSIONS,
+}: FileDropZoneProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState('');
 
-  const accept = (file: File | undefined) => {
-    if (!file) {
+  const acceptPatterns = normalizeAcceptExtensions(extensions);
+
+  const accept = (incoming: FileList | null) => {
+    const files = Array.from(incoming ?? []);
+    if (files.length === 0 || disabled) {
       return;
     }
-    if (file.type && file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')
-) {
-      setError(S.pdfError);
+    if (files.length > maxFiles) {
+      setError(S.tooManyFiles);
       return;
     }
-    if (file.size > maxMb * 1024 * 1024) {
+    if (files.some((file) => file.size === 0)) {
+      setError(S.emptyFile);
+      return;
+    }
+    if (files.some((file) => file.size > maxMb * 1024 * 1024)) {
       setError(formatTemplate(S.fileTooLarge, { size: maxMb }));
       return;
     }
     setError('');
-    onFile(file);
+    onFiles(files);
   };
 
   const handleDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setDragging(false);
-    if (!disabled) {
-      accept(event.dataTransfer.files[0]);
-    }
+    accept(event.dataTransfer.files);
   };
 
   return (
@@ -62,12 +103,16 @@ export default function FileDropZone({ onFile, disabled = false, maxMb, maxPages
       >
         <input
           ref={inputRef}
-          id="source-pdf"
+          id="source-file"
           type="file"
-          accept="application/pdf,.pdf"
+          accept={acceptPatterns.join(',')}
           className="sr-only"
           disabled={disabled}
-          onChange={(event) => accept(event.target.files?.[0])}
+          multiple
+          onChange={(event) => {
+            accept(event.target.files);
+            event.target.value = '';
+          }}
         />
         <button
           type="button"
@@ -79,7 +124,7 @@ export default function FileDropZone({ onFile, disabled = false, maxMb, maxPages
         </button>
         <p className="mt-3 text-body">{S.dropHere}</p>
         <p className="mt-1 text-xs text-slate-500">
-          {formatTemplate(S.fileHelp, { size: maxMb, pages: maxPages })}
+          {formatTemplate(S.fileHelp, { size: maxMb, pages: maxPages, files: maxFiles })}
         </p>
       </div>
       {error && (

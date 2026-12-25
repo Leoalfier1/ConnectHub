@@ -2,10 +2,14 @@ import argparse
 import json
 import os
 import re
+import sys
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.db import supabase
 
@@ -123,16 +127,25 @@ def _metadata(key: str) -> dict:
     return {"demo": True, "demo_key": f"{DEMO_PREFIX}{key}"}
 
 
-def _demo_key(row: dict) -> str:
+def _metadata_payload(row: dict) -> dict:
     metadata = row.get("metadata")
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata)
         except json.JSONDecodeError:
-            return ""
-    if not isinstance(metadata, dict):
-        return ""
-    return str(metadata.get("demo_key") or "")
+            return {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _demo_key(row: dict) -> str:
+    return str(_metadata_payload(row).get("demo_key") or "")
+
+
+def _is_demo_document(row: dict) -> bool:
+    metadata = _metadata_payload(row)
+    return metadata.get("demo") is True or _demo_key(row).startswith(DEMO_PREFIX) or bool(
+        row.get("is_sample") and metadata.get("demo_key")
+    )
 
 
 def _parse_timestamp(value: object) -> datetime:
@@ -150,23 +163,191 @@ def _insert_batches(table_name: str, rows: list[dict], batch_size: int = 200) ->
         supabase.table(table_name).insert(rows[start:start + batch_size]).execute()
 
 
-def _delete_demo_data() -> None:
-    documents = supabase.table("documents").select("id, metadata").execute().data or []
-    document_ids = [
-        str(row["id"])
+def _collect_removal_state() -> dict:
+    documents = (
+        supabase.table("documents")
+        .select("id, title, status, service_id, is_sample, metadata")
+        .execute()
+        .data
+        or []
+    )
+    services = supabase.table("services").select("id, name, is_demo").execute().data or []
+    versions = supabase.table("repository_versions").select("id, is_demo, major").execute().data or []
+    version_items = supabase.table("repository_version_items").select("version_id").execute().data or []
+    audit_rows = supabase.table("admin_audit_log").select("id, is_demo").execute().data or []
+    query_logs = supabase.table("query_logs").select("id, is_demo").execute().data or []
+
+    demo_services = [
+        row
+        for row in services
+        if row.get("is_demo") is True or str(row.get("name") or "") in DEMO_SERVICE_NAMES
+    ]
+    demo_service_ids = {str(row["id"]) for row in demo_services}
+    demo_documents = [row for row in documents if _is_demo_document(row)]
+    demo_document_ids = {str(row["id"]) for row in demo_documents}
+    blockers = [
+        row
         for row in documents
-        if _demo_key(row).startswith(DEMO_PREFIX)
+        if str(row.get("service_id") or "") in demo_service_ids
+        and str(row["id"]) not in demo_document_ids
     ]
 
-    if document_ids:
-        for table_name in ("chunks", "document_fields", "demo_passage_counts"):
-            supabase.table(table_name).delete().in_("document_id", document_ids).execute()
-        supabase.table("documents").delete().in_("id", document_ids).execute()
+    demo_version_ids = {
+        str(row["id"])
+        for row in versions
+        if row.get("is_demo") is True or str(row["id"]) in set(REPOSITORY_VERSION_IDS.values())
+    }
+    demo_version_items = [
+        row for row in version_items if str(row.get("version_id") or "") in demo_version_ids
+    ]
+    passage_counts = (
+        supabase.table("demo_passage_counts").select("document_id").execute().data or []
+    )
+    demo_passage_counts = [
+        row for row in passage_counts if str(row.get("document_id") or "") in demo_document_ids
+    ]
+    chunks = supabase.table("chunks").select("document_id").execute().data or []
+    fields = (
+        supabase.table("document_fields")
+        .select("id, document_id, service_id")
+        .execute()
+        .data
+        or []
+    )
 
-    supabase.table("repository_versions").delete().gte("major", 0).execute()
-    supabase.table("query_logs").delete().eq("is_demo", True).execute()
-    supabase.table("admin_audit_log").delete().eq("is_demo", True).execute()
-    supabase.table("services").delete().in_("name", DEMO_SERVICE_NAMES).execute()
+    return {
+        "documents": documents,
+        "services": services,
+        "demo_services": demo_services,
+        "demo_service_ids": demo_service_ids,
+        "demo_documents": demo_documents,
+        "demo_document_ids": demo_document_ids,
+        "blockers": blockers,
+        "demo_version_ids": demo_version_ids,
+        "demo_version_items": demo_version_items,
+        "demo_audit_rows": [row for row in audit_rows if row.get("is_demo") is True],
+        "demo_query_logs": [row for row in query_logs if row.get("is_demo") is True],
+        "demo_passage_counts": demo_passage_counts,
+        "demo_chunks": [
+            row for row in chunks if str(row.get("document_id") or "") in demo_document_ids
+        ],
+        "demo_fields": [
+            row for row in fields if str(row.get("document_id") or "") in demo_document_ids
+        ],
+        "fields_referencing_demo_services": [
+            row for row in fields if str(row.get("service_id") or "") in demo_service_ids
+        ],
+    }
+
+
+def _print_dry_run(state: dict) -> None:
+    print("administrator demo removal dry run:")
+    print(f"  audit_rows={len(state['demo_audit_rows'])}")
+    print(f"  query_logs={len(state['demo_query_logs'])}")
+    print(f"  repository_versions={len(state['demo_version_ids'])}")
+    print(f"  repository_version_items={len(state['demo_version_items'])}")
+    print(f"  passage_counts={len(state['demo_passage_counts'])}")
+    print(f"  chunks={len(state['demo_chunks'])}")
+    print(f"  document_fields={len(state['demo_fields'])}")
+    print(f"  fields_referencing_demo_services={len(state['fields_referencing_demo_services'])}")
+    print(f"  documents={len(state['demo_documents'])}")
+    print(f"  services={len(state['demo_services'])}")
+    print(f"  blocked_non_demo_documents={len(state['blockers'])}")
+
+
+def _resolve_reassignment_target(name: str, services: list[dict]) -> dict:
+    normalized = name.casefold().strip()
+    matches = [
+        row
+        for row in services
+        if str(row.get("name") or "").casefold().strip() == normalized
+    ]
+    if not matches:
+        raise SystemExit(f"Reassignment target service not found: {name}")
+    if len(matches) > 1:
+        raise SystemExit(f"Reassignment target service name is ambiguous: {name}")
+    target = matches[0]
+    if target.get("is_demo") is True or str(target.get("id")) in {
+        str(row["id"]) for row in _demo_service_rows(services)
+    }:
+        raise SystemExit("Reassignment target must not be a demo service.")
+    return target
+
+
+def _demo_service_rows(services: list[dict]) -> list[dict]:
+    return [
+        row
+        for row in services
+        if row.get("is_demo") is True or str(row.get("name") or "") in DEMO_SERVICE_NAMES
+    ]
+
+
+def _delete_by_ids(table_name: str, column: str, ids: set[str]) -> None:
+    ordered = sorted(ids)
+    if not ordered:
+        return
+    supabase.table(table_name).delete().in_(column, ordered).execute()
+
+
+def _delete_demo_data(reassign_to: str | None = None, state: dict | None = None) -> None:
+    state = state if state is not None else _collect_removal_state()
+    blockers = state["blockers"]
+    target = None
+    if blockers:
+        if not reassign_to:
+            lines = [
+                "Cannot remove demo services: non-demo documents still reference them.",
+                "Re-run with --reassign-to <service name> to move these documents first.",
+            ]
+            for row in blockers:
+                lines.append(
+                    f"  id={row.get('id')} title={row.get('title')!r} status={row.get('status')}"
+                )
+            raise SystemExit("\n".join(lines))
+        target = _resolve_reassignment_target(reassign_to, state["services"])
+        supabase.table("documents").update({"service_id": str(target["id"])}).in_(
+            "id", [str(row["id"]) for row in blockers]
+        ).execute()
+
+    demo_document_ids = state["demo_document_ids"]
+    remaining_fields = [
+        row
+        for row in state["fields_referencing_demo_services"]
+        if str(row.get("document_id") or "") not in demo_document_ids
+    ]
+    if remaining_fields:
+        if target is None:
+            if not reassign_to:
+                raise SystemExit(
+                    "Cannot remove demo services: document_fields still reference them. "
+                    "Re-run with --reassign-to <service name>."
+                )
+            target = _resolve_reassignment_target(reassign_to, state["services"])
+        supabase.table("document_fields").update({"service_id": str(target["id"])}).in_(
+            "service_id", sorted(state["demo_service_ids"])
+        ).execute()
+
+    _delete_by_ids(
+        "admin_audit_log",
+        "id",
+        {str(row["id"]) for row in state["demo_audit_rows"]},
+    )
+    _delete_by_ids(
+        "query_logs",
+        "id",
+        {str(row["id"]) for row in state["demo_query_logs"]},
+    )
+    _delete_by_ids(
+        "repository_version_items",
+        "version_id",
+        state["demo_version_ids"],
+    )
+    _delete_by_ids("repository_versions", "id", state["demo_version_ids"])
+    _delete_by_ids("demo_passage_counts", "document_id", state["demo_document_ids"])
+    _delete_by_ids("chunks", "document_id", state["demo_document_ids"])
+    _delete_by_ids("document_fields", "document_id", state["demo_document_ids"])
+    _delete_by_ids("documents", "id", state["demo_document_ids"])
+    _delete_by_ids("services", "id", state["demo_service_ids"])
 
 
 def _insert_services() -> dict[str, str]:
@@ -596,10 +777,16 @@ def _verify() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--remove", action="store_true")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--reassign-to")
     args = parser.parse_args()
 
-    if args.remove:
-        _delete_demo_data()
+    if args.remove or args.dry_run:
+        state = _collect_removal_state()
+        if args.dry_run:
+            _print_dry_run(state)
+            return
+        _delete_demo_data(args.reassign_to, state)
         print("administrator demo data removed")
         return
 

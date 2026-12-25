@@ -9,6 +9,7 @@ import { adminStrings } from '../strings';
 import type {
   DecisionAction,
   DecisionFieldPayload,
+  FieldSuggestion,
   ReviewDetail,
   ReviewField,
   ReviewPassageResponse,
@@ -130,6 +131,8 @@ export default function ReviewDetailPage() {
   const [noteError, setNoteError] = useState<string | null>(null);
   const [decisionError, setDecisionError] = useState<AdminApiError | null>(null);
   const [deciding, setDeciding] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexError, setReindexError] = useState<string | null>(null);
   const detailRequest = useRef<AbortController | null>(null);
   const passageRequest = useRef<AbortController | null>(null);
 
@@ -260,6 +263,17 @@ export default function ReviewDetailPage() {
   const doc = detail.document;
   const pageCount = doc.page_count ?? 0;
   const blockingChecks = detail.checks.filter((item) => item.status === 'error');
+  const approvalBlockers = detail.approval_blockers ?? [];
+  const decisionReasons = decisionError
+    ? Object.keys(decisionError.fields).length > 0
+      ? Object.values(decisionError.fields)
+      : [decisionError.message || S.decideError]
+    : Array.from(
+        new Set([
+          ...approvalBlockers.map((item) => item.message),
+          ...blockingChecks.map((item) => item.message),
+        ]),
+      );
 
   const openDecision = (action: DecisionAction) => {
     setPendingAction(action);
@@ -353,12 +367,30 @@ export default function ReviewDetailPage() {
     }
   };
 
+  const reindex = async () => {
+    setReindexing(true);
+    setReindexError(null);
+    try {
+      await adminApi.reindexReview(documentId);
+      setReviewFlash(S.reindexStarted);
+      navigate('/admin/review');
+    } catch (caught) {
+      if (caught instanceof AdminApiError) {
+        setReindexError(caught.message || S.reindexError);
+      } else {
+        setNetworkError(true);
+      }
+    } finally {
+      setReindexing(false);
+    }
+  };
+
   const actionCopy =
     pendingAction === 'approved'
-      ? { title: S.confirmApproveTitle, body: S.confirmApproveBody, help: S.approveNoteHelp }
+      ? { title: S.confirmApproveTitle, body: S.confirmApproveBody, help: S.approveNoteHelp, confirm: S.confirmApprove }
       : pendingAction === 'changes_requested'
-        ? { title: S.confirmChangesTitle, body: S.confirmChangesBody, help: S.changesNoteHelp }
-        : { title: S.confirmRejectTitle, body: S.confirmRejectBody, help: S.rejectNoteHelp };
+        ? { title: S.confirmChangesTitle, body: S.confirmChangesBody, help: S.changesNoteHelp, confirm: S.confirm }
+        : { title: S.confirmRejectTitle, body: S.confirmRejectBody, help: S.rejectNoteHelp, confirm: S.confirm };
 
   const from = passages && passages.total > 0 ? (passages.page - 1) * passages.page_size + 1 : 0;
   const to = passages ? Math.min(passages.page * passages.page_size, passages.total) : 0;
@@ -423,7 +455,7 @@ export default function ReviewDetailPage() {
             <dt className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">{S.submittedBy}</dt>
             <dd className="mt-1 text-sm text-body">
               {detail.submission?.actor_name
-                ? formatTemplate(S.submittedBy, { name: detail.submission.actor_name })
+                ? formatTemplate(S.submittedByName, { name: detail.submission.actor_name })
                 : adminStrings.documentsPage.notAvailable}
               {detail.submission?.submitted_at
                 ? ` ${formatTemplate(S.submittedAt, { when: formatActivityWhen(detail.submission.submitted_at) })}`
@@ -451,10 +483,110 @@ export default function ReviewDetailPage() {
             <dd className="mt-1 text-lg font-bold text-navy">{formatNumber(detail.warnings)}</dd>
           </div>
         </dl>
+        {(doc.source_format || doc.ocr?.used) && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {doc.source_format && (
+              <span className="notice-pill notice-pill--blue inline-block px-3 py-1 text-xs font-bold">
+                {formatTemplate(S.sourceFormat, { format: doc.source_format })}
+              </span>
+            )}
+            {doc.ocr?.used && (
+              <span className="notice-pill notice-pill--amber inline-block px-3 py-1 text-xs font-bold">
+                {S.ocrTag}
+              </span>
+            )}
+            {doc.ocr?.used && (
+              <span
+                className={`notice-pill inline-block px-3 py-1 text-xs font-bold ${
+                  doc.ocr.verified ? 'notice-pill--green' : 'notice-pill--amber'
+                }`}
+              >
+                {doc.ocr.verified ? S.ocrVerifiedTag : S.ocrUnverifiedTag}
+              </span>
+            )}
+          </div>
+        )}
         {detail.index?.is_stub && (
           <p className="mt-4 rounded-lg border border-[#E7C46A] bg-[#FFF8E5] px-4 py-3 text-body font-semibold text-[#6B4E00]">
             {S.stubNote}
           </p>
+        )}
+        {detail.integrity && detail.integrity.checks?.length > 0 && (
+          <div
+            className={`mt-4 rounded-lg border px-4 py-3 ${
+              detail.integrity.ok
+                ? 'border-[#9FD3B4] bg-[#F0FAF4]'
+                : 'border-[#E3A6A6] bg-[#FDF2F2]'
+            }`}
+          >
+            <h2 className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">
+              {S.indexIntegrityTitle}
+            </h2>
+            {detail.chunker_version && (
+              <p className="mt-1 text-xs text-slate-500">
+                {formatTemplate(S.indexChunker, { version: detail.chunker_version })}
+              </p>
+            )}
+            <p className={`mt-1 text-sm font-semibold ${detail.integrity.ok ? 'text-[#1E6B3A]' : 'text-[#8C2A2A]'}`}>
+              {detail.integrity.ok
+                ? detail.integrity.warnings?.length
+                  ? formatTemplate(S.indexIntegrityWarning, {
+                      checks: detail.integrity.warnings.join(', '),
+                    })
+                  : S.indexIntegrityOk
+                : formatTemplate(S.indexIntegrityFailed, {
+                    checks: (detail.integrity.failed ?? []).join(', ') || 'unknown',
+                  })}
+            </p>
+            {typeof detail.integrity.coverage === 'number' && (
+              <p className="mt-1 text-xs text-slate-500">
+                {adminStrings.wizard.indexing.integrityCoverage}:{' '}
+                {(detail.integrity.coverage * 100).toFixed(1)}%
+              </p>
+            )}
+          </div>
+        )}
+        {doc.extraction && (
+          <div className="mt-4 rounded-lg border border-[#EDF1F7] bg-[#F8FAFD] px-4 py-3">
+            <h2 className="text-xs font-bold uppercase tracking-[0.12em] text-slate-500">{S.extractionTitle}</h2>
+            <p className="mt-1 text-sm text-body">
+              {formatTemplate(S.extractionRevision, { revision: doc.extraction.revision })}
+              {' · '}
+              {doc.extraction.edited && doc.extraction.edited_by
+                ? formatTemplate(S.extractionEdited, {
+                    name: doc.extraction.edited_by,
+                    when: formatActivityWhen(doc.extraction.edited_at || doc.updated_at),
+                  })
+                : S.extractionNotEdited}
+            </p>
+            <p className="mt-1 text-sm text-body">
+              {doc.extraction.confirmed_at && doc.extraction.confirmed_by_name
+                ? formatTemplate(S.extractionConfirmed, {
+                    name: doc.extraction.confirmed_by_name,
+                    when: formatActivityWhen(doc.extraction.confirmed_at),
+                  })
+                : S.extractionNotConfirmed}
+            </p>
+            {doc.extraction.issues.length > 0 && (
+              <p className="mt-1 text-sm">
+                {formatTemplate(S.extractionIssues, { count: doc.extraction.issues.length })}
+              </p>
+            )}
+            {detail.checks.some((item) => item.code === 'index_stale') && (
+              <div className="mt-2">
+                <p className="text-body font-semibold text-[#8C2A2A]">{S.extractionStale}</p>
+                <button
+                  type="button"
+                  className="control-outline mt-2 px-3 py-1 text-xs font-semibold"
+                  disabled={reindexing}
+                  onClick={() => void reindex()}
+                >
+                  {reindexing ? S.reindexing : S.reindex}
+                </button>
+                {reindexError && <p className="mt-1 text-xs">{reindexError}</p>}
+              </div>
+            )}
+          </div>
         )}
       </section>
 
@@ -463,6 +595,11 @@ export default function ReviewDetailPage() {
           <section className="card-surface rounded-xl p-5">
             <h2 className="text-xl font-bold text-navy">{S.fieldsTitle}</h2>
             <p className="mt-1 text-body text-slate-500">{S.fieldsHelp}</p>
+            {detail.suggestions_stale && (
+              <p className="mt-3 rounded-lg border border-[#E7C46A] bg-[#FFF8E5] p-3 text-sm font-semibold text-[#6B4E00]">
+                {S.staleSuggestions}
+              </p>
+            )}
 
             <div className="mt-5 space-y-5">
               <div>
@@ -477,6 +614,7 @@ export default function ReviewDetailPage() {
                   onChange={(event) => setForm({ ...form, requirements: event.target.value })}
                 />
                 <Evidence field={fieldByKey.get('requirements')} />
+                <Provenance suggestion={detail.field_suggestions?.requirements} />
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -500,6 +638,7 @@ export default function ReviewDetailPage() {
                 </div>
               </div>
               <Evidence field={fieldByKey.get('office')} />
+              <Provenance suggestion={detail.field_suggestions?.issuing_office} />
 
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
@@ -522,6 +661,7 @@ export default function ReviewDetailPage() {
                 </div>
               </div>
               <Evidence field={fieldByKey.get('fees')} />
+              <Provenance suggestion={detail.field_suggestions?.fees} />
 
               <div>
                 <label htmlFor="field-processing" className="text-body font-bold text-navy">{S.processingTime}</label>
@@ -532,6 +672,7 @@ export default function ReviewDetailPage() {
                   onChange={(event) => setForm({ ...form, processing_time: event.target.value })}
                 />
                 <Evidence field={fieldByKey.get('processing_time')} />
+                <Provenance suggestion={detail.field_suggestions?.processing_time} />
               </div>
 
               <div>
@@ -543,6 +684,7 @@ export default function ReviewDetailPage() {
                   onChange={(event) => setForm({ ...form, conditions: event.target.value })}
                 />
                 <Evidence field={fieldByKey.get('conditions')} />
+                <Provenance suggestion={detail.field_suggestions?.conditions} />
               </div>
             </div>
           </section>
@@ -585,8 +727,17 @@ export default function ReviewDetailPage() {
                       <p className="text-xs font-bold uppercase tracking-[0.1em] text-slate-500">
                         {formatTemplate(S.passagePage, { page: passage.page_number })}
                         {passage.section ? ` · ${formatTemplate(S.passageSection, { section: passage.section })}` : ''}
+                        {passage.kind ? ` · ${formatTemplate(S.passageKind, { kind: passage.kind })}` : ''}
+                        {passage.chunker_version
+                          ? ` · ${formatTemplate(S.passageChunker, { version: passage.chunker_version })}`
+                          : ''}
                       </p>
                       <p className="mt-2 whitespace-pre-wrap text-sm text-body">{passage.content}</p>
+                      {passage.field_keys && passage.field_keys.length > 0 && (
+                        <p className="mt-2 text-xs text-slate-500">
+                          {formatTemplate(S.passageFields, { fields: passage.field_keys.join(', ') })}
+                        </p>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -691,31 +842,45 @@ export default function ReviewDetailPage() {
           <section className="card-surface mt-6 rounded-xl p-5">
             <h2 className="text-xl font-bold text-navy">{S.decisionTitle}</h2>
             <p className="mt-1 text-body text-slate-500">{S.decisionHelp}</p>
-            {detail.blocking && (
-              <p className="mt-3 rounded-lg border border-[#E3A6A6] bg-[#FDF2F2] px-3 py-2 text-body font-semibold text-[#8C2A2A]">
-                {S.blockingNote}
-              </p>
-            )}
             {detail.self_approval.same_actor && (
               <p className="mt-3 rounded-lg border border-[#E7C46A] bg-[#FFF8E5] px-3 py-2 text-body font-semibold text-[#6B4E00]">
                 {detail.self_approval.allowed ? S.selfApprovalAllowed : S.selfApproval}
               </p>
             )}
-            {decisionError && (
+            {(detail.blocking || approvalBlockers.length > 0 || decisionError) && (
               <div role="alert" className="mt-3 rounded-lg border border-[#E3A6A6] bg-[#FDF2F2] px-3 py-2 text-body font-semibold text-[#8C2A2A]">
-                <p>{decisionError.message || S.decideError}</p>
-                {decisionError.code === 'stale_document' && (
+                <p>{S.beforeApproving}</p>
+                <ul className="mt-2 list-disc space-y-1 pl-5">
+                  {decisionReasons.map((reason, index) => (
+                    <li key={`${reason}-${index}`}>{reason}</li>
+                  ))}
+                </ul>
+                {decisionError?.code === 'stale_document' && (
                   <button type="button" className="control-outline mt-2 px-3 py-1 text-xs font-semibold" onClick={() => void load()}>
                     {S.reload}
                   </button>
                 )}
+                {approvalBlockers.some(
+                  (item) => item.code === 'embeddings_missing' || item.code === 'index_not_fresh',
+                ) && (
+                  <button
+                    type="button"
+                    className="control-outline mt-2 px-3 py-1 text-xs font-semibold"
+                    disabled={reindexing}
+                    aria-busy={reindexing}
+                    onClick={() => void reindex()}
+                  >
+                    {reindexing ? S.reindexing : S.reindex}
+                  </button>
+                )}
+                {reindexError && <p className="mt-2 text-xs">{reindexError}</p>}
               </div>
             )}
             <div className="mt-4 flex flex-col gap-2">
               <button
                 type="button"
                 className="primary-button px-4 font-semibold"
-                disabled={detail.blocking || !detail.self_approval.allowed}
+                disabled={detail.blocking || approvalBlockers.length > 0 || !detail.self_approval.allowed}
                 onClick={() => openDecision('approved')}
               >
                 {S.approve}
@@ -786,7 +951,7 @@ export default function ReviewDetailPage() {
                 aria-busy={deciding}
                 onClick={() => void decide()}
               >
-                {deciding ? S.deciding : S.confirm}
+                {deciding ? S.deciding : actionCopy.confirm}
               </button>
             </>
           }
@@ -817,6 +982,29 @@ export default function ReviewDetailPage() {
         </Dialog>
       )}
     </div>
+  );
+}
+
+function Provenance({ suggestion }: { suggestion: FieldSuggestion | undefined }) {
+  if (!suggestion) {
+    return null;
+  }
+  if (suggestion.confirmed_absent) {
+    return <p className="mt-1 text-xs font-semibold text-slate-500">{S.confirmedAbsent}</p>;
+  }
+  if (suggestion.admin_set) {
+    return <p className="mt-1 text-xs font-semibold text-slate-500">{S.adminSet}</p>;
+  }
+  if (suggestion.status === 'not_found') {
+    return null;
+  }
+  return (
+    <p className="mt-1 text-xs text-slate-500">
+      {formatTemplate(S.provenance, {
+        method: suggestion.method,
+        confidence: Math.round(suggestion.confidence * 100),
+      })}
+    </p>
   );
 }
 

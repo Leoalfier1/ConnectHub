@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Request
 
 from app.admin.audit import write_audit
 from app.admin.repository import service
+from app.admin.repository.audit import write_publication_audit
 from app.admin.repository.schemas import RepositoryPublishRequest
 from app.admin.security import (
     admin_http_exception,
@@ -26,47 +27,7 @@ def _parse_uuid(value: str) -> str:
 
 
 def _write_publication_audit(admin: dict, publication: dict, version: dict, request: Request) -> None:
-    new_passages = int(publication.get("new_passages") or version.get("new_passages") or 0)
-    retired_passages = int(publication.get("retired_passages") or version.get("retired_passages") or 0)
-    sources = int(publication.get("sources") or version.get("sources") or 0)
-    write_audit(
-        admin,
-        "repository_published",
-        entity_type="repository",
-        entity_id=str(version["id"]),
-        entity_title=f"Repository {version['label']}",
-        summary=f"{new_passages:,} new / {retired_passages:,} retired passages; {sources:,} sources",
-        request=request,
-    )
-    items = publication.get("items")
-    if not isinstance(items, list) or not items:
-        items = [
-            {"document_id": None, "title": item.get("title"), "action": item.get("action"), "passages": item.get("passages")}
-            for item in version.get("items", [])
-            if item.get("action") in {"added", "replaced", "retired"}
-        ]
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        action = str(item.get("action") or "")
-        if action == "retired":
-            audit_action = "document_retired"
-            summary = f"{int(item.get('passages') or 0):,} passages retired."
-        elif action in {"added", "replaced"}:
-            audit_action = "document_published"
-            summary = f"{int(item.get('passages') or 0):,} passages published."
-        else:
-            continue
-        document_id = item.get("document_id")
-        write_audit(
-            admin,
-            audit_action,
-            entity_type="document",
-            entity_id=str(document_id) if document_id else None,
-            entity_title=str(item.get("title") or ""),
-            summary=summary,
-            request=request,
-        )
+    write_publication_audit(admin, publication, version, request, writer=write_audit)
 
 
 @router.get("")
@@ -108,5 +69,6 @@ def publish(
         )
     except service.PublishRefused as exc:
         raise admin_http_exception(exc.status_code, exc.code, exc.message)
-    _write_publication_audit(admin, result["publication"], result["version"], request)
+    if not result["already_applied"]:
+        _write_publication_audit(admin, result["publication"], result["version"], request)
     return {"version": result["version"], "already_applied": result["already_applied"]}

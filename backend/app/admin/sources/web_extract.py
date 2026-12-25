@@ -1,5 +1,6 @@
 from bs4 import BeautifulSoup
 
+from app.admin.sources import quality
 from app.admin.sources.schemas import SourceProblem
 from app.admin.sources.url_guard import fetch_url
 
@@ -88,4 +89,13 @@ def register_url(url: str) -> dict:
         )
         inspected["page_title"] = _clean(heading)[:200]
     inspected["char_count"] = len(text)
+    quality.finalize_result(
+        inspected,
+        source_format="html",
+        source_text=text,
+        secondary_text=text,
+        ocr=False,
+        extractor="beautifulsoup",
+    )
+    inspected["char_count"] = len(quality.all_text(inspected["blocks"]))
     return inspected

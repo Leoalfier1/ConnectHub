@@ -26,8 +26,61 @@ def test_ping_response_shape_and_cache_control():
     assert head.headers['cache-control'] == 'no-store'
 
 
-async def _fake_create_job():
-    return SimpleNamespace(id='job-id')
+def test_home_content_includes_three_service_topics():
+    response = client.get('/api/home-content?lang=en')
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [topic['title'] for topic in body['service_topics']] == [
+        'Sanitary permit',
+        'Business permit',
+        'PWD ID',
+    ]
+
+
+def test_health_and_ping_report_model_ready(monkeypatch):
+    import app.main as app_main
+    from app.routers import system as system_router
+
+    rate_limit._requests.clear()
+
+    class FakeHealthQuery:
+        def select(self, columns):
+            return self
+
+        def limit(self, count):
+            return self
+
+        def execute(self):
+            return None
+
+    monkeypatch.setattr(
+        app_main,
+        'supabase',
+        SimpleNamespace(table=lambda name: FakeHealthQuery()),
+    )
+    monkeypatch.setattr(app_main, 'model_ready', lambda: False)
+    monkeypatch.setattr(system_router, 'model_ready', lambda: False)
+
+    health = client.get('/health')
+    ping = client.get('/api/ping')
+    assert health.status_code == 200
+    assert health.json()['model_ready'] is False
+    assert ping.json()['model_ready'] is False
+
+    monkeypatch.setattr(app_main, 'model_ready', lambda: True)
+    monkeypatch.setattr(system_router, 'model_ready', lambda: True)
+
+    assert client.get('/health').json()['model_ready'] is True
+    assert client.get('/api/ping').json()['model_ready'] is True
+
+
+async def _fake_create_job(**kwargs):
+    return SimpleNamespace(
+        id='job-id',
+        thread_id=kwargs.get('thread_id') or 'thread-id',
+        turn_number=kwargs.get('turn_number') or 1,
+    )
 
 
 async def _fake_run_job(job_id):
@@ -39,7 +92,7 @@ def test_ping_rate_limit_is_separate_from_ask_limit(monkeypatch):
     monkeypatch.setattr(
         ask_router,
         'create_job',
-        lambda question, ui_language, client_ip, client_request_id=None: _fake_create_job(),
+        lambda *args, **kwargs: _fake_create_job(**kwargs),
     )
     monkeypatch.setattr(ask_router, 'run_job', _fake_run_job)
 

@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import ExtractionStep from '../components/ExtractionStep';
+import FlashNotice from '../components/FlashNotice';
 import IndexingStep from '../components/IndexingStep';
 import MetadataStep from '../components/MetadataStep';
 import NetworkErrorCard from '../components/NetworkErrorCard';
@@ -28,6 +29,7 @@ export default function UploadWizardPage() {
   const draftId = params.draftId;
   const step = params.step ? STEP_BY_ROUTE[params.step] ?? 1 : 1;
   const { source, loading, notAvailable, networkError, setSource } = useSourceDraft(draftId);
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
     if (!draftId && step !== 1) {
@@ -77,12 +79,14 @@ export default function UploadWizardPage() {
 
   return (
     <UploadWizardLayout currentStep={step} draftId={draftId} source={source}>
-      {step === 1 && <SourceStep draft={source} onDraft={setSource} />}
+      {notice && <FlashNotice message={notice} onDismiss={() => setNotice('')} />}
+      {step === 1 && <SourceStep draft={source} onDraft={(created) => { setNotice(''); setSource(created); }} />}
       {step === 2 && <ExtractionStep draft={source} />}
       {step === 3 && (
         <MetadataStep
           draft={source}
           onSaved={(wizardStep) => setSource({ ...source, wizard_step: wizardStep })}
+          onNotice={setNotice}
         />
       )}
       {step === 4 && <IndexingStep draft={source} />}

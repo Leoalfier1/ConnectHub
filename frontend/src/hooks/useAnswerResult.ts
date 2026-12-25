@@ -1,9 +1,16 @@
 import { useEffect, useState } from 'react';
-import { ApiError, NetworkError, api } from '../api/client';
+import { ApiError, api, classifyRequestError } from '../api/client';
 import type { AskResultResponse } from '../types';
 import { readResult, saveResult } from '../utils/storage';
 
-export type AnswerResultError = 'not_found' | 'not_ready' | 'network' | 'error' | null;
+export type AnswerResultError =
+  | 'not_found'
+  | 'not_ready'
+  | 'network'
+  | 'server_unreachable'
+  | 'server_error'
+  | 'error'
+  | null;
 
 interface UseAnswerResultResult {
   result: AskResultResponse | null;
@@ -68,20 +75,27 @@ export function useAnswerResult(jobId: string): UseAnswerResultResult {
           schedule();
           return;
         }
-        if (reason instanceof NetworkError) {
-          const cached = readResult<AskResultResponse>(jobId);
-          if (cached) {
-            setResult(cached);
-            setError(null);
-          } else {
-            setError('network');
-          }
-        } else if (reason instanceof ApiError && reason.status === 409) {
+        if (reason instanceof ApiError && reason.status === 409) {
           setError('not_ready');
         } else if (reason instanceof ApiError && reason.status === 404) {
           setError('not_found');
         } else {
-          setError('error');
+          const failure = await classifyRequestError(reason);
+          if (failure === 'server_error') {
+            setError('server_error');
+          } else if (failure === 'server_unreachable') {
+            setError('server_unreachable');
+          } else if (failure === 'offline') {
+            const cached = readResult<AskResultResponse>(jobId);
+            if (cached) {
+              setResult(cached);
+              setError(null);
+            } else {
+              setError('network');
+            }
+          } else {
+            setError('error');
+          }
         }
         setIsLoading(false);
       }

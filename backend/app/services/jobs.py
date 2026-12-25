@@ -53,6 +53,14 @@ class Job:
     fraction: float = 0.0
     service: ServiceRef | None = None
     evidence_summary: dict[str, object] = field(default_factory=dict)
+    standalone_question: str | None = None
+    thread_id: str | None = None
+    turn_number: int | None = None
+    is_followup: bool = False
+    previous_language: Language | None = None
+    focus_field: str | None = None
+    focus_fields: list[str] = field(default_factory=list)
+    context_carried: bool = False
 
 
 _jobs: dict[str, Job] = {}
@@ -90,6 +98,14 @@ def _snapshot(job: Job) -> Job:
         fraction=job.fraction,
         service=job.service,
         evidence_summary=dict(job.evidence_summary),
+        standalone_question=job.standalone_question,
+        thread_id=job.thread_id,
+        turn_number=job.turn_number,
+        is_followup=job.is_followup,
+        previous_language=job.previous_language,
+        focus_field=job.focus_field,
+        focus_fields=list(job.focus_fields),
+        context_carried=job.context_carried,
     )
 
 
@@ -155,6 +171,14 @@ async def create_job(
     ui_language: Language,
     client_ip: str,
     client_request_id: str | None = None,
+    *,
+    standalone_question: str | None = None,
+    thread_id: str | None = None,
+    turn_number: int | None = None,
+    is_followup: bool = False,
+    previous_language: Language | str | None = None,
+    focus_field: str | None = None,
+    focus_fields: list[str] | None = None,
 ) -> Job:
     await cleanup_expired()
     key = idempotency_key(client_ip, client_request_id) if client_request_id else None
@@ -169,7 +193,19 @@ async def create_job(
                 if existing is not None:
                     return _snapshot(existing)
                 del _idempotency[key]
-        job = Job(id=str(uuid.uuid4()), question=question, ui_language=ui_language, client_ip=client_ip)
+        job = Job(
+            id=str(uuid.uuid4()),
+            question=question,
+            ui_language=ui_language,
+            client_ip=client_ip,
+            standalone_question=standalone_question,
+            thread_id=thread_id,
+            turn_number=turn_number,
+            is_followup=is_followup,
+            previous_language=previous_language if previous_language in ("ceb", "fil", "en") else None,
+            focus_field=focus_field,
+            focus_fields=list(focus_fields or []),
+        )
         _jobs[job.id] = job
         if key is not None:
             _idempotency[key] = (job.id, job.created_at)
@@ -239,6 +275,20 @@ async def set_service(job_id: str, service: ServiceRef | None) -> None:
             job.service = service
 
 
+async def set_standalone_question(job_id: str, standalone_question: str) -> None:
+    async with _lock:
+        job = _jobs.get(job_id)
+        if job is not None:
+            job.standalone_question = standalone_question
+
+
+async def set_context_carried(job_id: str, carried: bool) -> None:
+    async with _lock:
+        job = _jobs.get(job_id)
+        if job is not None:
+            job.context_carried = carried
+
+
 async def set_evidence_summary(job_id: str, summary: dict[str, object]) -> None:
     async with _lock:
         job = _jobs.get(job_id)
@@ -277,6 +327,11 @@ async def complete_job(job_id: str, message: str) -> int:
                 "service": {"id": job.service.id, "name": job.service.name} if job.service else None,
                 "official_portal": None,
                 "checking_summary": {},
+                "thread_id": job.thread_id,
+                "turn_number": job.turn_number,
+                "standalone_question": job.standalone_question,
+                "focus_field": job.focus_field,
+                "focus_fields": list(job.focus_fields),
             }
         return response_ms
 

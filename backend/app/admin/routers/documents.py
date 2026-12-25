@@ -8,11 +8,11 @@ from app.admin import repository_admin
 from app.admin.audit import write_audit
 from app.admin.schemas import DocumentUpdateRequest
 from app.admin.security import admin_http_exception, require_admin
+from app.services import repository as service_repository
 
 router = APIRouter(prefix="/api/admin", tags=["admin-documents"])
 
 STATUSES = {"draft", "pending", "approved", "archived"}
-OFFICE_CODES = {"L&P", "CSWDO", "CHO", "Brgy.", "LCR"}
 
 
 def _invalid(message: str):
@@ -37,7 +37,7 @@ def _parse_datetime(value: object) -> datetime | None:
 def _list_item(row: dict) -> dict:
     service_id = row.get("service_id")
     office_code = row.get("office_code")
-    return {
+    result = {
         "id": str(row.get("id") or ""),
         "title": str(row.get("title") or ""),
         "doc_type": str(row.get("doc_type") or "pdf"),
@@ -55,6 +55,13 @@ def _list_item(row: dict) -> dict:
         "is_sample": bool(row.get("is_sample")),
         "updated_at": row.get("updated_at"),
     }
+    result["doc_type"] = str(row.get("doc_type") or "pdf")
+    if row.get("source_format") or row.get("mime_type"):
+        result["source_format"] = str(row.get("source_format") or "")
+        result["mime_type"] = str(row.get("mime_type") or "")
+    if "ocr_used" in row:
+        result["ocr_used"] = bool(row.get("ocr_used"))
+    return result
 
 
 def _detail_response(detail: dict, returned_to_review: bool | None = None) -> dict:
@@ -84,7 +91,7 @@ def documents(
             service = str(UUID(service))
         except ValueError:
             _invalid("Choose a valid service.")
-    if office and office not in OFFICE_CODES:
+    if office and repository_admin.get_office_record(office) is None:
         _invalid("Choose a valid office.")
     if page < 1:
         _invalid("Page must be 1 or greater.")
@@ -177,9 +184,23 @@ def update_document(
         "office_code": payload.office_code,
         "effective_date": payload.effective_date.isoformat() if payload.effective_date else None,
         "validity_until": payload.validity_until.isoformat() if payload.validity_until else None,
-        "source_url": payload.source_url or None,
         "description": payload.description or "",
     }
+    if doc_type == "webpage":
+        new_values["source_url"] = payload.source_url or None
+
+    service_fields = dict(record.get("service_fields") or {})
+    for key, value in (("valid_from", new_values["effective_date"]),
+                       ("valid_until", new_values["validity_until"]),
+                       ("service_id", new_values["service_id"]),
+                       ("office_code", new_values["office_code"])):
+        if value:
+            service_fields[key] = value
+        elif key in ("valid_from", "valid_until"):
+            service_fields.pop(key, None)
+    update_fields = dict(new_values)
+    update_fields["service_fields"] = service_fields
+
     changed = [
         "title"
         for old, new in [(record.get("title"), new_values["title"])] if str(old or "") != str(new or "")
@@ -192,13 +213,12 @@ def update_document(
         changed.append("effective_date")
     if str(record.get("validity_until") or "")[:10] != str(new_values["validity_until"] or ""):
         changed.append("validity_until")
-    if str(record.get("source_url") or "") != str(new_values["source_url"] or ""):
+    if "source_url" in new_values and str(record.get("source_url") or "") != str(new_values["source_url"] or ""):
         changed.append("source_url")
     if str(record.get("description") or "") != str(new_values["description"] or ""):
         changed.append("description")
 
     returned_to_review = False
-    update_fields = dict(new_values)
     update_fields["office"] = str(office.get("name") or "")
     if str(record.get("status") or "") == "approved":
         update_fields["status"] = "pending"
@@ -208,6 +228,9 @@ def update_document(
     updated = repository_admin.update_admin_document(document_id, update_fields)
     if updated is None:
         raise admin_http_exception(404, "not_found", "Document not found.")
+    if returned_to_review:
+        service_repository.clear_service_evidence_cache()
+        service_repository.clear_document_preview_cache(document_id)
     write_audit(
         admin,
         "document_metadata_updated",
@@ -241,6 +264,8 @@ def archive_document(
     updated = repository_admin.set_admin_document_status(document_id, "archived")
     if updated is None:
         raise admin_http_exception(404, "not_found", "Document not found.")
+    service_repository.clear_service_evidence_cache(record.get("service_id"))
+    service_repository.clear_document_preview_cache(document_id)
     write_audit(
         admin,
         "document_archived",
@@ -273,6 +298,8 @@ def restore_document(
     updated = repository_admin.set_admin_document_status(document_id, "draft")
     if updated is None:
         raise admin_http_exception(404, "not_found", "Document not found.")
+    service_repository.clear_service_evidence_cache(record.get("service_id"))
+    service_repository.clear_document_preview_cache(document_id)
     write_audit(
         admin,
         "document_restored",

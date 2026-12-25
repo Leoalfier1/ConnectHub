@@ -108,6 +108,24 @@ def test_index_not_fresh_blocks_running_and_mismatched_runs():
         assert "index_not_fresh" in [block["code"] for block in result["items"][0]["blockers"]]
 
 
+def test_index_integrity_failure_blocks_candidate():
+    document = candidate("a")
+    document["latest_index_run"]["integrity"] = {"ok": False, "checks": []}
+    plan = plan_for([document])
+    assert [block["code"] for block in plan["items"][0]["blockers"]] == ["index_integrity"]
+    assert plan["items"][0]["blockers"][0]["message"] == (
+        "Its index failed integrity checks. Prepare it again."
+    )
+
+
+def test_successful_index_integrity_does_not_block_candidate():
+    document = candidate("a")
+    document["latest_index_run"]["integrity"] = {"ok": True, "checks": []}
+    plan = plan_for([document])
+    assert plan["items"][0]["blockers"] == []
+    assert plan["ready_count"] == 1
+
+
 def test_conflict_in_batch_blocks_both_candidates():
     plan = plan_for(
         [

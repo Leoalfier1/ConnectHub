@@ -233,6 +233,28 @@ def test_preview_result_is_cached_and_cleared(monkeypatch):
     assert calls == {"documents": 2, "fields": 2, "services": 2}
 
 
+def test_clear_document_preview_cache_targets_one_document(monkeypatch):
+    calls = {"documents": 0}
+    other_id = "44444444-4444-4444-4444-444444444444"
+
+    def document(document_id):
+        calls["documents"] += 1
+        return dict(DOCUMENT, id=document_id)
+
+    monkeypatch.setattr(repository, "get_document_by_id", document)
+    monkeypatch.setattr(repository, "get_document_fields", lambda _: FIELDS)
+    monkeypatch.setattr(repository, "get_service_by_id", lambda _: SERVICE)
+
+    repository.get_document_preview(DOCUMENT_ID, "en")
+    repository.get_document_preview(other_id, "en")
+    repository.clear_document_preview_cache(DOCUMENT_ID)
+
+    repository.get_document_preview(DOCUMENT_ID, "en")
+    assert calls["documents"] == 3
+    repository.get_document_preview(other_id, "en")
+    assert calls["documents"] == 3
+
+
 def test_openapi_schema_has_new_shape_without_sections():
     schema = app.openapi()
     response = schema["components"]["schemas"]["SourcePreviewResponse"]

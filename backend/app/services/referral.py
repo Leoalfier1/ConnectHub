@@ -75,3 +75,10 @@ def build_referral(service: dict | None) -> dict:
         "links": links,
         "is_default": not has_service_referral,
     }
+
+
+def build_compact_referral(referral: dict) -> dict:
+    return {
+        "office_name": str(referral.get("office_name") or ""),
+        "links": list(referral.get("links") or []),
+    }

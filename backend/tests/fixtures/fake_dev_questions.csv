@@ -1,0 +1,4 @@
+id,question,language,expected_service,expected_decision
+s1,What are the requirements for Test Permit?,en,Test Permit,answer
+s2,How much is the fee for Test Permit renewal?,en,Test Permit,abstain
+s3,Tell me about space travel,en,,abstain

@@ -16,7 +16,6 @@ export interface TranslationMessages {
   highContrast: string;
   eyebrow: string;
   heroTitle: string;
-  heroSubtitle: string;
   questionLabel: string;
   questionPlaceholder: string;
   ask: string;
@@ -34,19 +33,6 @@ export interface TranslationMessages {
   errorRateLimit: string;
   errorGeneric: string;
   characterCount: string;
-  tryQuestion: string;
-  fallbackQuestions: string[];
-  infoTitle: string;
-  infoBody: string;
-  step1Number: string;
-  step1Title: string;
-  step1Body: string;
-  step2Number: string;
-  step2Title: string;
-  step2Body: string;
-  step3Number: string;
-  step3Title: string;
-  step3Body: string;
   backToQuestion: string;
   backToQuestionShort: string;
   checkingTitle: string;
@@ -76,7 +62,6 @@ export interface TranslationMessages {
   footerBrand: string;
   footerNote: string;
   adminSignIn: string;
-  answerTitle: string;
   answerQuestionLabel: string;
   answerLanguageLabel: string;
   answerMessageLabel: string;
@@ -86,10 +71,6 @@ export interface TranslationMessages {
   notFoundTitle: string;
   notFoundBody: string;
   goHome: string;
-  verifiedAnswerEyebrow: string;
-  verifiedAnswerTitle: string;
-  verifiedAnswerSubtitle: string;
-  backToHome: string;
   newQuestion: string;
   verifiedBadge: string;
   sampleNotice: string;
@@ -99,19 +80,36 @@ export interface TranslationMessages {
   processingTimeLabel: string;
   conditionsLabel: string;
   sourcesLabel: string;
-  sourceCount: string;
   viewSource: string;
   closePreview: string;
   previewLoading: string;
   previewError: string;
   officialPortalLabel: string;
   officialPortalNote: string;
+  opensInNewTab: string;
   howCheckedLabel: string;
   howCheckedMapping: string;
   howCheckedRetrieval: string;
   howCheckedAssessment: string;
   howCheckedSelective: string;
   howCheckedDecision: string;
+  howCheckedMode: string;
+  howCheckedQueries: string;
+  howCheckedChecks: string;
+  howCheckedTimings: string;
+  howCheckedAttempts: string;
+  howCheckedRound: string;
+  howCheckedReason: string;
+  howCheckedRetrievedPassages: string;
+  howCheckedRetrievalMs: string;
+  howCheckedAssessmentMs: string;
+  howCheckedTotalMs: string;
+  howCheckedFollowupRounds: string;
+  howCheckedResolved: string;
+  howCheckedRemaining: string;
+  modeFull: string;
+  modeNoSelective: string;
+  modeNoAssessment: string;
   matchedKeywords: string;
   score: string;
   approvedPassages: string;
@@ -134,21 +132,21 @@ export interface TranslationMessages {
   insufficientMissing: string;
   insufficientReasonNoServiceMatch: string;
   insufficientReasonNoApprovedDocuments: string;
+  insufficientReasonNotApproved: string;
+  insufficientReasonNotPublished: string;
   insufficientReasonMissingFields: string;
   insufficientReasonExpiredSource: string;
+  insufficientReasonTopicNotCovered: string;
   insufficientFallback: string;
   insufficientService: string;
   generatedAt: string;
   answerLanguageNote: string;
   languageFallbackNote: string;
-  sourceStatusApproved: string;
   sourceIssued: string;
   sourceValidUntil: string;
   referencedFields: string;
   sourceSection: string;
   sourcePreviewTitle: string;
-  previewSampleSourceAction: string;
-  previewSourceAction: string;
   sourcePreviewHeadingSample: string;
   sourcePreviewHeading: string;
   sourcePreviewSubtitleSample: string;
@@ -227,6 +225,8 @@ export interface TranslationMessages {
   noticePrefix: string;
   offlineStill: string;
   serverStill: string;
+  errorServerUnreachable: string;
+  errorServerSide: string;
   connectionRestored: string;
   offlineNow: string;
   offlineAnnouncement: string;
@@ -243,6 +243,53 @@ export interface TranslationMessages {
   unsupportedExample: string;
   unsupportedAnnouncement: string;
   unsupportedDocTitle: string;
+  conversationBack: string;
+  conversationGreeting: string;
+  conversationLogLabel: string;
+  conversationYouAskedLabel: string;
+  conversationAnsweredLabel: string;
+  conversationTitle: string;
+  conversationSubtitle: string;
+  conversationYouLabel: string;
+  conversationDetectedLabel: string;
+  conversationVerifiedLabel: string;
+  conversationLimitationLabel: string;
+  conversationFocusLabel: string;
+  conversationWhatElse: string;
+  conversationSuggestionFee: string;
+  conversationSuggestionTime: string;
+  conversationSuggestionOffice: string;
+  conversationSuggestionConditions: string;
+  conversationFollowUpLabel: string;
+  conversationPlaceholder: string;
+  conversationSend: string;
+  conversationPrivacy: string;
+  conversationFollowUpDisclaimer: string;
+  conversationTryServiceTopic: string;
+  conversationNoServiceMatchPrompt: string;
+  conversationOpenOfficial: string;
+  conversationListenAnswer: string;
+  conversationCopyPrint: string;
+  conversationCopyConversation: string;
+  conversationCopiedNotice: string;
+  conversationAnswerReady: string;
+  conversationExpiredTitle: string;
+  conversationExpiredBody: string;
+  conversationStartNew: string;
+  conversationLongBody: string;
+  conversationNewConversation: string;
+  conversationShowDetails: string;
+  conversationBrandLabel: string;
+  conversationShowFullDetails: string;
+  conversationHideFullDetails: string;
+  conversationSourceLine: string;
+  conversationCopyAnswer: string;
+  shortNoticeFees: string;
+  shortNoticeProcessingTime: string;
+  shortNoticeOffice: string;
+  shortNoticeRequirements: string;
+  shortNoticeConditions: string;
+  conversationCancel: string;
 }
 
 export interface SuggestedQuestion {
@@ -250,14 +297,21 @@ export interface SuggestedQuestion {
   text: string;
 }
 
+export interface ServiceTopic {
+  id: string;
+  title: string;
+}
+
 export interface HomeContent {
   suggested_questions: SuggestedQuestion[];
+  service_topics: ServiceTopic[];
   max_question_length: number;
 }
 
 export interface AskRequest {
   question: string;
   ui_language: Language;
+  thread_id?: string;
   client_request_id?: string;
 }
 
@@ -265,7 +319,11 @@ export type JobStatusValue = 'running' | 'completed' | 'failed' | 'cancelled';
 export type StepKey = 'understanding' | 'finding_service' | 'checking_evidence' | 'preparing_answer';
 export type StepState = 'pending' | 'in_progress' | 'done';
 
-export type ApiErrorCode = 'empty_question' | 'question_too_long' | 'invalid_request';
+export type ApiErrorCode =
+  | 'empty_question'
+  | 'question_too_long'
+  | 'invalid_request'
+  | 'internal_error';
 
 export type UnsupportedReasonCode =
   | 'medical'
@@ -277,6 +335,8 @@ export type UnsupportedReasonCode =
 export interface AskAcceptedResponse {
   job_id: string;
   status: 'running';
+  thread_id?: string;
+  turn_number?: number;
 }
 
 export interface AskUnsupportedResponse {
@@ -285,6 +345,8 @@ export interface AskUnsupportedResponse {
   question: string;
   detected_language: Language;
   suggested_question_key: 'business_permit_requirements';
+  thread_id?: string | null;
+  turn_number?: number | null;
 }
 
 export type AskResponse = AskAcceptedResponse | AskUnsupportedResponse;
@@ -336,25 +398,94 @@ export interface PortalInfo {
 }
 
 export interface CheckingSummary {
+  mode?: string;
   mapping: {
     service_title?: string;
     required_fields?: string[];
     matched_keywords?: string[];
     score?: number;
   };
-  retrieval: { approved_passages?: number };
+  retrieval: {
+    approved_passages?: number;
+    retrieved_passages?: number;
+    total_ms?: number;
+    max_rounds?: number;
+    top_k?: number;
+    top_k_round2?: number;
+    fields?: Record<
+      string,
+      {
+        queries?: string[];
+        passages?: number;
+        attempts?: number;
+        retrieval_ms?: number;
+        assessment_ms?: number;
+      }
+    >;
+  };
   assessment: Array<{
     field: string;
     status: string;
     source_title?: string | null;
     section?: string | null;
+    reason?: string;
+    similarity?: number;
+    coverage?: number;
+    checks?: Record<string, boolean>;
+    best_passage?: { section?: string | null; page?: number | null; similarity?: number } | null;
+    retrieval_ms?: number;
+    assessment_ms?: number;
+    queries?: string[];
+    attempts?: Array<{
+      round?: number;
+      queries?: string[];
+      passages?: number;
+      status?: string;
+      reason?: string;
+      similarity?: number;
+      coverage?: number;
+      retrieval_ms?: number;
+      assessment_ms?: number;
+    }>;
+    rounds?: number;
+    assessment_skipped?: boolean;
   }>;
-  selective_retrieval: { needed?: boolean; missing_fields?: string[] };
+  selective_retrieval: {
+    needed?: boolean;
+    attempted?: boolean;
+    missing_fields?: string[];
+    remaining_fields?: string[];
+    resolved_fields?: string[];
+    reason?: string | null;
+    max_rounds?: number;
+    top_k?: number;
+    rounds?: unknown[];
+  };
   decision: {
     status?: string;
     reason_code?: string | null;
     all_fields_supported?: boolean;
+    missing_fields?: string[];
+    field_reasons?: Record<string, string>;
+    mode?: string;
   };
+  timings?: {
+    total_ms?: number;
+    retrieval_ms?: number;
+    assessment_ms?: number;
+  };
+}
+
+export interface ShortAnswer {
+  text: string;
+  field: string;
+  fields?: string[];
+  source_title: string;
+}
+
+export interface CompactReferral {
+  office_name: string;
+  links: ReferralLink[];
 }
 
 export interface SufficientResult {
@@ -370,6 +501,12 @@ export interface SufficientResult {
   official_portal: PortalInfo | null;
   checking_summary: CheckingSummary;
   generated_at: string;
+  thread_id?: string | null;
+  turn_number?: number | null;
+  standalone_question?: string | null;
+  focus_field?: string | null;
+  focus_fields?: string[];
+  short_answer?: ShortAnswer | null;
 }
 
 export interface LocalizedLimitationText {
@@ -409,9 +546,37 @@ export interface InsufficientResult {
   official_portal: PortalInfo | null;
   checking_summary: CheckingSummary;
   generated_at?: string;
+  thread_id?: string | null;
+  turn_number?: number | null;
+  standalone_question?: string | null;
+  focus_field?: string | null;
+  focus_fields?: string[];
+  short_notice?: string | null;
+  compact_referral?: CompactReferral | null;
+  context_carried?: boolean;
 }
 
 export type AskResultResponse = SufficientResult | InsufficientResult;
+
+export interface ThreadTurn {
+  turn_id: string;
+  job_id: string | null;
+  question: string;
+  standalone_question: string;
+  service_id: string | null;
+  service_title: string | null;
+  language: Language;
+  decision: string;
+  created_at: string;
+}
+
+export interface Thread {
+  id: string;
+  ui_language: Language;
+  greeting_key?: string;
+  turns: ThreadTurn[];
+  created_at: string;
+}
 
 export interface SourcePreviewOffice {
   name: string;
@@ -454,6 +619,11 @@ export interface JobStatus {
   steps: JobStep[];
   progress: number;
   error: string | null;
+  thread_id?: string | null;
+  turn_number?: number | null;
+  standalone_question?: string | null;
+  focus_field?: string | null;
+  focus_fields?: string[];
 }
 
 export interface CancelResponse {

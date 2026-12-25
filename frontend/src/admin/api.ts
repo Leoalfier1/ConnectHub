@@ -10,6 +10,12 @@ import type {
   AdminUser,
   DecisionPayload,
   DecisionResponse,
+  ExtractionConfirmResponse,
+  ExtractionEditOperation,
+  ExtractionEditResponse,
+  ExtractionRevision,
+  ExtractionRevertResponse,
+  IndexChunkResponse,
   IndexState,
   ReviewDetail,
   ReviewPassageResponse,
@@ -21,6 +27,7 @@ import type {
   RepositoryVersionDetail,
   SourceAdvanceResponse,
   SourceExtraction,
+  SourceExtractionStateResponse,
   SourceLookups,
   SourceMetadataPayload,
   SourceMetadataResponse,
@@ -87,6 +94,20 @@ function extractError(payload: unknown): {
     return { code: null, message: null, fields: {} };
   }
   const detail = (payload as Record<string, unknown>).detail;
+  if (Array.isArray(detail)) {
+    const messages = detail.map((entry) => {
+      if (!entry || typeof entry !== 'object') {
+        return String(entry);
+      }
+      const record = entry as Record<string, unknown>;
+      const location = Array.isArray(record.loc)
+        ? record.loc.filter((part) => part !== 'body').join('.')
+        : '';
+      const message = typeof record.msg === 'string' ? record.msg : 'Invalid request.';
+      return location ? `${location}: ${message}` : message;
+    });
+    return { code: 'validation_failed', message: messages.join('; '), fields: {} };
+  }
   if (!detail || typeof detail !== 'object') {
     return { code: null, message: typeof detail === 'string' ? detail : null, fields: {} };
   }
@@ -180,9 +201,6 @@ function queryString(query: AdminDocumentQuery): string {
   if (query.q) {
     params.set('q', query.q);
   }
-  if (query.status) {
-    params.set('status', query.status);
-  }
   if (query.service) {
     params.set('service', query.service);
   }
@@ -241,14 +259,37 @@ export const adminApi = {
   sourceLookups(signal?: AbortSignal): Promise<SourceLookups> {
     return adminRequest<SourceLookups>('/api/admin/sources/lookups', { signal });
   },
-  uploadSourcePdf(file: File, signal?: AbortSignal): Promise<SourceSummary> {
+  uploadSources(files: File[], signal?: AbortSignal): Promise<SourceSummary> {
     const body = new FormData();
-    body.append('file', file);
+    if (files.length === 1) {
+      body.append('file', files[0]);
+    } else {
+      files.forEach((file) => body.append('files', file));
+    }
     return adminRequest<SourceSummary>('/api/admin/sources/upload', {
       method: 'POST',
       body,
       signal,
       timeoutMs: 60_000,
+    });
+  },
+  uploadSourcePdf(file: File, signal?: AbortSignal): Promise<SourceSummary> {
+    return this.uploadSources([file], signal);
+  },
+  getExtractionStatus(documentId: string, signal?: AbortSignal): Promise<SourceExtractionStateResponse> {
+    return adminRequest<SourceExtractionStateResponse>(`/api/admin/sources/${encodeURIComponent(documentId)}/extraction-status`, {
+      signal,
+    });
+  },
+  retryExtraction(documentId: string): Promise<SourceExtractionStateResponse> {
+    return adminRequest<SourceExtractionStateResponse>(`/api/admin/sources/${encodeURIComponent(documentId)}/extraction/retry`, {
+      method: 'POST',
+    });
+  },
+  verifyOcr(documentId: string, acknowledgedIssueCodes: string[] = []): Promise<ExtractionConfirmResponse> {
+    return adminRequest<ExtractionConfirmResponse>(`/api/admin/sources/${encodeURIComponent(documentId)}/ocr-verify`, {
+      method: 'POST',
+      body: JSON.stringify({ confirmed: true, acknowledged_issue_codes: acknowledgedIssueCodes }),
     });
   },
   validateSourceUrl(url: string): Promise<SourceUrlValidation> {
@@ -273,12 +314,71 @@ export const adminApi = {
       method: 'DELETE',
     });
   },
-  getExtraction(documentId: string, signal?: AbortSignal): Promise<SourceExtraction> {
-    return adminRequest<SourceExtraction>(`/api/admin/sources/${encodeURIComponent(documentId)}/extraction`, {
-      signal,
-    });
+  getExtraction(
+    documentId: string,
+    signal?: AbortSignal,
+    page?: number,
+    perPage?: number,
+  ): Promise<SourceExtraction> {
+    const params = new URLSearchParams();
+    if (page !== undefined) {
+      params.set('page', String(page));
+    }
+    if (perPage !== undefined) {
+      params.set('per_page', String(perPage));
+    }
+    const query = params.toString();
+    return adminRequest<SourceExtraction>(
+      `/api/admin/sources/${encodeURIComponent(documentId)}/extraction${query ? `?${query}` : ''}`,
+      { signal },
+    );
   },
-  advanceSource(documentId: string, fromStep: 1 | 2): Promise<SourceAdvanceResponse> {
+  sourceBlockSourceUrl(documentId: string, blockId: string): string {
+    return `${API_URL}/api/admin/sources/${encodeURIComponent(documentId)}/extraction/blocks/${encodeURIComponent(blockId)}/source`;
+  },
+  editExtractionBlocks(
+    documentId: string,
+    expectedRevision: number,
+    operations: ExtractionEditOperation[],
+  ): Promise<ExtractionEditResponse> {
+    return adminRequest<ExtractionEditResponse>(
+      `/api/admin/sources/${encodeURIComponent(documentId)}/extraction/blocks`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ expected_revision: expectedRevision, operations }),
+        timeoutMs: 30_000,
+      },
+    );
+  },
+  getExtractionRevisions(documentId: string, signal?: AbortSignal): Promise<{ revisions: ExtractionRevision[] }> {
+    return adminRequest<{ revisions: ExtractionRevision[] }>(
+      `/api/admin/sources/${encodeURIComponent(documentId)}/extraction/revisions`,
+      { signal },
+    );
+  },
+  revertExtraction(documentId: string, revision: number): Promise<ExtractionRevertResponse> {
+    return adminRequest<ExtractionRevertResponse>(
+      `/api/admin/sources/${encodeURIComponent(documentId)}/extraction/revert`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ revision }),
+        timeoutMs: 30_000,
+      },
+    );
+  },
+  confirmExtraction(
+    documentId: string,
+    acknowledgedIssueCodes: string[] = [],
+  ): Promise<ExtractionConfirmResponse> {
+    return adminRequest<ExtractionConfirmResponse>(
+      `/api/admin/sources/${encodeURIComponent(documentId)}/extraction/confirm`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ confirmed: true, acknowledged_issue_codes: acknowledgedIssueCodes }),
+      },
+    );
+  },
+  advanceSource(documentId: string, fromStep: 1 | 2 | 4): Promise<SourceAdvanceResponse> {
     return adminRequest<SourceAdvanceResponse>(`/api/admin/sources/${encodeURIComponent(documentId)}/advance`, {
       method: 'POST',
       body: JSON.stringify({ from_step: fromStep }),
@@ -299,8 +399,33 @@ export const adminApi = {
   getIndex(documentId: string, signal?: AbortSignal): Promise<IndexState> {
     return adminRequest<IndexState>(`/api/admin/documents/${encodeURIComponent(documentId)}/index`, { signal });
   },
+  getIndexChunks(
+    documentId: string,
+    query: { q: string; page: number; page_size: number },
+    signal?: AbortSignal,
+  ): Promise<IndexChunkResponse> {
+    const params = new URLSearchParams();
+    if (query.q) {
+      params.set('q', query.q);
+    }
+    params.set('page', String(query.page));
+    params.set('page_size', String(query.page_size));
+    return adminRequest<IndexChunkResponse>(
+      `/api/admin/documents/${encodeURIComponent(documentId)}/chunks?${params.toString()}`,
+      { signal },
+    );
+  },
+  indexStreamUrl(documentId: string): string {
+    return `${API_URL}/api/admin/sources/${encodeURIComponent(documentId)}/index/stream`;
+  },
   startIndex(documentId: string): Promise<IndexState> {
     return adminRequest<IndexState>(`/api/admin/documents/${encodeURIComponent(documentId)}/index`, {
+      method: 'POST',
+      timeoutMs: 30_000,
+    });
+  },
+  reindexReview(documentId: string): Promise<IndexState> {
+    return adminRequest<IndexState>(`/api/admin/review/${encodeURIComponent(documentId)}/reindex`, {
       method: 'POST',
       timeoutMs: 30_000,
     });
@@ -382,6 +507,10 @@ export const adminApi = {
 
 export function sourceOriginalUrl(documentId: string): string {
   return `${API_URL}/api/admin/sources/${encodeURIComponent(documentId)}/original`;
+}
+
+export function sourcePageUrl(documentId: string, pageNumber: number): string {
+  return `${API_URL}/api/admin/sources/${encodeURIComponent(documentId)}/page/${pageNumber}.png`;
 }
 
 export function reviewPageUrl(documentId: string, pageNumber: number): string {
